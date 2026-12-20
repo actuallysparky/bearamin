@@ -3,7 +3,7 @@
 import argparse, hashlib, json, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 PRODUCTS={'lite':'bearamin-lite-','virtual':'bearamin-virtual-','full':'bearamin-beta.'}
-STATIC=('style.css','app.js','protocol.js','install-protocol.js','install.css','panel.png','boot-slofo.png','boot-bearamin.png','usb-help.html')
+STATIC=('style.css','app.js','protocol.js','install-protocol.js','install.css','panel.png','boot-slofo.png','boot-bearamin.png','usb-help.html','bootsel.html')
 def read_release(directory, product):
  m=json.loads((directory/'metadata.json').read_text())
  if m.get('schema')!=1 or m.get('product')!=product or type(m.get('build')) is not int or m['build']<0:raise ValueError('Invalid release identity')
