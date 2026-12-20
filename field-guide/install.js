@@ -2,6 +2,7 @@
 const installElement=id=>document.getElementById(id), I=BearaminInstall, P=BearaminProtocol;
 let firmwareBlobUrl,manifestBlobUrl,selection=0,midiAccess,currentSelection;
 const descriptions={
+ slofo:{name:'SloFO',file:'SloFO.uf2',note:'For the Waveshare RP2350-Matrix SloFO carrier. Saved settings are retained; new units start in bipolar mode.',steps:['Disconnect rack power and USB.','Hold BOOT while connecting SloFO to your computer with a USB data cable. Wait two seconds, then release BOOT.','Download the verified firmware below and copy it onto the RP2350 USB drive. These steps work for a first installation or an update.','Wait for the drive to disappear and SloFO to restart. Disconnect USB before reconnecting rack power.'],finish:'SloFO is controlled by its encoder. Choose SloFO here whenever you need to install or update; MIDI discovery is not required.'},
  lite:{name:'Bearamin Lite',file:'Bearamin-Lite-MIDI.bin',note:'For the ESP32-S3 Matrix with two MCP4728 DACs. Installation replaces stored settings and Bluetooth pairings.',steps:['Connect Bearamin Lite with a USB data cable. Use desktop Chrome or Edge.','Close any app using its USB connection. If needed, hold BOOT, press and release RESET, then release BOOT.','Choose Install, select your Bearamin’s USB port, and follow the prompts. Keep it powered and connected.','Restart your Bearamin, then open Field Guide and choose Connect.'],finish:'Bluetooth is available after installation.'},
  virtual:{name:'Bearamin Virtual',file:'Bearamin-Virtual.uf2',note:'For the Waveshare RP2040-Zero carrier. VCV Rack and USB MIDI remain available together.',steps:['Close VCV Rack and any app using your Bearamin.','Unplug USB. Hold BOOT while reconnecting USB, then release BOOT.','Download firmware below. Copy it onto the RPI-RP2 drive that appears on your computer.','Wait for the drive to disappear and your Bearamin to restart. Reconnect it in VCV Rack or your DAW.'],finish:'Virtual connects by USB. This build supports device discovery; open Field Guide to tune your MIDI and gestures.'},
  bridge:{name:'T-Dongle Wireless MIDI',file:'T-Dongle-MIDI.bin',note:'For the LilyGO T-Dongle S3. Installation replaces internal pairing and staging data; configuration on the SD card is retained.',steps:['Use desktop Chrome or Edge. Disconnect the bridge from your DAW and wireless MIDI peer.','Enter USB download mode using the T-Dongle’s BOOT button while connecting USB.','Choose Install, select the T-Dongle USB port, and keep it connected until installation finishes.','Restart the bridge, then reconnect your wireless MIDI peer and DAW.'],finish:'Your little forest accomplice is ready for USB and wireless MIDI.'}
@@ -10,9 +11,9 @@ function clean(){if(firmwareBlobUrl)URL.revokeObjectURL(firmwareBlobUrl);if(mani
 async function prepareInstall(model,device,reinstall=false){
  currentSelection={model,device};installElement('play-guide').textContent='Let’s play ↗';installElement("ready").hidden=true;
  const token=++selection;clean();const d=descriptions[model];if(!d)return;
- installElement('install-illustration').hidden=model!=='lite';installElement('open-guide').hidden=false;
+ installElement('install-illustration').hidden=model!=='lite';installElement('open-guide').hidden=model==='slofo';
  installElement('installation').hidden=false;installElement('device-label').textContent=d.name.toUpperCase();installElement('install-version').textContent='Checking firmware…';installElement('install-status').textContent='Preparing your installation.';
- installElement('connected-version').textContent=device?'Connected version: '+device.version:'First installation · '+d.name;
+ installElement('connected-version').textContent=device?'Connected version: '+device.version:model==='slofo'?'Install or update · SloFO':'First installation · '+d.name;
  installElement('install-steps').replaceChildren(...d.steps.map(text=>{const li=document.createElement('li');li.textContent=text;return li;}));
  installElement('hardware-note').textContent=(device?.bootstrap?'':'')+d.note;installElement('finish-note').textContent=d.finish;installElement('confirm-text').textContent='I’m installing this on '+d.name+' and understand the installation steps above.';
  try{
@@ -31,7 +32,7 @@ async function prepareInstall(model,device,reinstall=false){
   firmwareBlobUrl=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
   installElement('install-version').textContent=release.version;installElement('install-status').textContent='Firmware verified. Follow the steps below.';
   installElement('firmware-download').href=firmwareBlobUrl;installElement('firmware-download').download=d.file;
-  if(model==='virtual'){installElement('firmware-download').hidden=false;installElement('firmware-download').textContent=device?(device.version===release.version?'Re-install ↓':'Update ↓'):'Download firmware ↓';installElement('install-confirm').disabled=false;return;}
+  if(model==='virtual'||model==='slofo'){installElement('firmware-download').hidden=false;installElement('firmware-download').textContent=device?(device.version===release.version?'Re-install ↓':'Update ↓'):'Download firmware ↓';installElement('install-confirm').disabled=false;return;}
   const manifest=model==='lite'?I.manifest(release,firmwareBlobUrl):{name:d.name,version:release.version,new_install_improv_wait_time:0,new_install_prompt_erase:false,builds:[{chipFamily:'ESP32-S3',parts:[{path:firmwareBlobUrl,offset:0}]}]};
   manifestBlobUrl=URL.createObjectURL(new Blob([JSON.stringify(manifest)],{type:'application/json'}));installElement('usb-install').setAttribute('manifest',manifestBlobUrl);installElement('usb-install').hidden=false;installElement('firmware-download').hidden=false;
   let loaderTimer;try{await Promise.race([customElements.whenDefined('esp-web-install-button'),new Promise((_,reject)=>{loaderTimer=setTimeout(()=>reject(Error('The USB installer could not load. Reload and try again.')),15000);})]);}finally{clearTimeout(loaderTimer);}if(token!==selection)return;
@@ -59,9 +60,10 @@ async function identify(){
 installElement('identify').addEventListener('click',identify);
 installElement('choose-lite').addEventListener('click',()=>prepareInstall('lite'));
 installElement('choose-virtual').addEventListener('click',()=>prepareInstall('virtual'));
+installElement('choose-slofo').addEventListener('click',()=>prepareInstall('slofo'));
 installElement('install-confirm').addEventListener('change',e=>{installElement('install-button').disabled=!e.target.checked;});
 window.addEventListener('pagehide',clean);
 
 installElement("show-reinstall").addEventListener("click",()=>{if(currentSelection?.device?.capabilities?.update==='sysex'){location.href='index.html?connect=1&model=virtual&update=1&reinstall=1';}else if(currentSelection)prepareInstall(currentSelection.model,currentSelection.device,true);});
 
-if(typeof location!=="undefined"&&new URLSearchParams(location.search).get("connect")==="1")identify();
+if(typeof location!=="undefined"){const q=new URLSearchParams(location.search);if(q.get("model")==="slofo")prepareInstall("slofo");else if(q.get("connect")==="1")identify();}

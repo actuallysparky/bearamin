@@ -17,6 +17,7 @@ jobs:
       - run: ./bearamin-lite/test.sh
       - run: node --test field-guide/tests/*.test.cjs
       - run: python3 field-guide/tests/test_site.py
+      - run: python3 field-guide/tests/test_slofo.py
       - run: python3 tools/obs-grid/test_bridge.py
   virtual:
     runs-on: macos-15

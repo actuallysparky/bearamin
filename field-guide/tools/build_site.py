@@ -16,8 +16,27 @@ def read_release(directory, product):
   if len(b)!=claim['size'] or hashlib.sha256(b).hexdigest()!=claim['sha256']:raise ValueError('Release size/hash mismatch')
  return m
 
+
+def validate_slofo(directory):
+ m=read_release(directory,'slofo');r=m['installer']
+ if not isinstance(m.get('version'),str) or not re.fullmatch(r'\d+(?:\.\d+){3}',m['version']) or 'SloFO.uf2' not in m['files']:raise ValueError('Invalid SloFO release identity')
+ if m['files']['SloFO.uf2']!={'size':r.get('size'),'sha256':r.get('sha256')}:raise ValueError('SloFO installer/file claim mismatch')
+ if (r.get('schema'),r.get('target'),r.get('hardware'),r.get('url'),r.get('method'),r.get('version'),r.get('build'))!=(1,'slofo-rp2350-matrix','waveshare-rp2350-matrix','installer/SloFO.uf2','uf2',m['version'],m['build']):raise ValueError('Wrong SloFO target')
+ data=(directory/'SloFO.uf2').read_bytes()
+ if len(data)!=r['size'] or hashlib.sha256(data).hexdigest()!=r['sha256']:raise ValueError('SloFO catalog hash mismatch')
+ import struct
+ if not data or len(data)%512 or len(data)>32*1024*1024:raise ValueError('Invalid SloFO UF2 size')
+ n=len(data)//512;seen=set()
+ for i in range(n):
+  b=data[i*512:(i+1)*512];a=struct.unpack_from('<I',b,12)[0]
+  if struct.unpack_from('<8I',b)!=(0x0a324655,0x9e5d5157,0x2000,a,256,i,n,0xe48bff59) or struct.unpack_from('<I',b,508)[0]!=0x0ab16f30 or a%256 or not 0x10000000<=a<=0x10ff0000-256 or a in seen:raise ValueError('Wrong SloFO UF2 target/layout')
+  seen.add(a)
+ if 0x10000000 not in seen:raise ValueError('SloFO bootstrap image required')
+ return r,data
+
 def assemble(source, releases, destination):
  lite=read_release(releases/'lite','lite');virtual=read_release(releases/'virtual','virtual')
+ sr,sd=validate_slofo(releases/'slofo')
  # Validate the declared hardware and image layout, independently of catalog text.
  lr=lite['installer'];vr=virtual['installer'];bridge=lite['companions']['bridge']
  if lr['target']!='bearamin-lite-midi-prototype' or lr['hardware']!=['bearcv-dual-mcp4728-v1'] or lr['url']!='installer/Bearamin-Lite-MIDI.bin':raise ValueError('Wrong Lite target')
@@ -45,8 +64,9 @@ def assemble(source, releases, destination):
   name=Path(r['url']).name;data=(d/name).read_bytes()
   if len(data)!=r['size'] or hashlib.sha256(data).hexdigest()!=r['sha256']:raise ValueError('Catalog does not match payload')
   (destination/r['url']).write_bytes(data)
+ (destination/sr['url']).write_bytes(sd)
  (destination/'installer/release.json').write_text(json.dumps(lr,indent=2)+'\n')
- (destination/'installer/family.json').write_text(json.dumps({'schema':1,'products':{'virtual':vr,'bridge':bridge}},indent=2)+'\n')
+ (destination/'installer/family.json').write_text(json.dumps({'schema':1,'products':{'virtual':vr,'bridge':bridge,'slofo':sr}},indent=2)+'\n')
  (destination/'firmware/latest.json').write_text('{"schema":1,"products":{}}\n')
  for name in ('index.html','install.html','guide.html'):
   p=destination/name;s=p.read_text()
@@ -59,13 +79,17 @@ def assemble(source, releases, destination):
 def download_latest(repo, destination):
  all_releases=json.loads(subprocess.check_output(['gh','api','--paginate','--slurp',f'repos/{repo}/releases'],text=True))
  items=[r for page in all_releases for r in page if not r['draft']]
- for product,prefix in PRODUCTS.items():
+ slofo_pages=json.loads(subprocess.check_output(['gh','api','--paginate','--slurp','repos/actuallysparky/SloLFO/releases'],text=True))
+ slofo_items=[r for page in slofo_pages for r in page if not r['draft'] and not r['prerelease']]
+ for product,prefix in {**PRODUCTS,'slofo':'slofo-'}.items():
+  source_repo='actuallysparky/SloLFO' if product=='slofo' else repo
+  source_items=slofo_items if product=='slofo' else items
   if product=='full':continue # Full keeps its own sidecar UI.
   candidates=[]
-  for r in items:
+  for r in source_items:
    if not r['tag_name'].startswith(prefix):continue
    with tempfile.TemporaryDirectory() as tmp:
-    subprocess.run(['gh','release','download',r['tag_name'],'--repo',repo,'--pattern','metadata.json','--dir',tmp],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['gh','release','download',r['tag_name'],'--repo',source_repo,'--pattern','metadata.json','--dir',tmp],check=True,stdout=subprocess.DEVNULL)
     m=json.loads((Path(tmp)/'metadata.json').read_text());candidates.append((m['build'],m['version'],r,m))
   if not candidates:raise ValueError('No published '+product+' release')
   # Build ID selection prevents an older version released later becoming current.
@@ -74,7 +98,7 @@ def download_latest(repo, destination):
    if c[0]==best[0] and c[3]['files']!=best[3]['files']:raise ValueError('Conflicting firmware under one build ID')
    if c[1]==best[1] and c[3]['files']!=best[3]['files']:raise ValueError('Conflicting firmware under one version')
   d=destination/product;d.mkdir(parents=True,exist_ok=True)
-  subprocess.run(['gh','release','download',best[2]['tag_name'],'--repo',repo,'--dir',str(d)],check=True,stdout=subprocess.DEVNULL)
+  subprocess.run(['gh','release','download',best[2]['tag_name'],'--repo',source_repo,'--dir',str(d)],check=True,stdout=subprocess.DEVNULL)
   read_release(d,product)
 
 if __name__=='__main__':
