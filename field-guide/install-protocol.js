@@ -8,7 +8,27 @@
   async function verifyFamily(bytes,v,model){validateFamily(v,model);if(model==='slofo')validateSlofoUf2(bytes);if(bytes.byteLength!==v.size)throw Error('Firmware download is incomplete.');const hash=Array.from(new Uint8Array(await root.crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');if(hash!==v.sha256)throw Error('Firmware download could not be verified.');return true;}
   function validateSlofoUf2(bytes){const b=new DataView(bytes),n=bytes.byteLength/512,seen=new Set();if(!Number.isInteger(n)||n<1||n>65280)throw Error('Invalid SloFO UF2.');for(let i=0;i<n;i++){const o=i*512,a=b.getUint32(o+12,true);if(b.getUint32(o,true)!==0x0a324655||b.getUint32(o+4,true)!==0x9e5d5157||b.getUint32(o+8,true)!==0x2000||b.getUint32(o+16,true)!==256||b.getUint32(o+20,true)!==i||b.getUint32(o+24,true)!==n||b.getUint32(o+28,true)!==0xe48bff59||b.getUint32(o+508,true)!==0x0ab16f30||a<0x10000000||a+256>0x10ff0000||a%256||seen.has(a))throw Error('Wrong SloFO UF2 target or layout.');seen.add(a);}if(!seen.has(0x10000000))throw Error('SloFO requires the full installation image.');return true;}
   function familyIdentity(data){if(data.length!==15||Array.from(data.slice(1,-1)).some(v=>v>127)||data[0]!==0xf0||data[1]!==0x7e||data[3]!==6||data[4]!==2||data[5]!==0x7d||data[6]!==0x41||data[7]!==0x42||data[9]!==0||data[14]!==0xf7||![2,3].includes(data[8]))return null;return {model:data[8]===2?'virtual':'bridge',version:Array.from(data.slice(10,14)).join('.')};}
-  function versionState(current,latest){if(!/^(\d+\.){3}\d+$/.test(current)||!/^(\d+\.){3}\d+$/.test(latest))return {label:'Update',enabled:false,message:'Firmware version could not be verified.'};const a=current.split('.').map(Number),b=latest.split('.').map(Number);for(let i=0;i<4;i++){if(a[i]>b[i])return {label:'Update',enabled:false,message:'Your Bearamin has newer firmware than the website.'};if(a[i]<b[i])return {label:'Update',enabled:true,message:'New firmware is ready for your Bearamin.'};}return {label:'Re-install',enabled:true,message:'Your Bearamin is up to date.'};}
-  function validateMidi(v){if(!v||v.schema!==1||v.target!=='bearamin-virtual-rp2040'||v.hardware!=='waveshare-rp2040-zero'||v.abi!==1||v.address!==0x10004000||v.method!=='sysex'||v.url!=='installer/Bearamin-Virtual-MIDI.bin'||!Number.isInteger(v.size)||v.size<512||v.size>0xfc000||!/^(\d+\.){3}\d+$/.test(v.version)||!/^[a-f0-9]{64}$/.test(v.sha256))throw Error('MIDI firmware information could not be verified.');return v;}
-  root.BearaminInstall={validateSlofoUf2,validateMidi,versionState,validate,verify,manifest,models,validateFamily,verifyFamily,familyIdentity};if(typeof module!=='undefined')module.exports=root.BearaminInstall;
+  function versionState(current,latest){if(!/^(\d+\.){3}\d+$/.test(current)||!/^(\d+\.){3}\d+$/.test(latest))return {label:'Update',enabled:false,message:'Firmware version could not be verified.'};const a=current.split('.').map(Number),b=latest.split('.').map(Number);for(let i=0;i<4;i++){if(a[i]>b[i])return {label:'Update',enabled:false,message:'Your module has newer firmware than the website.'};if(a[i]<b[i])return {label:'Update',enabled:true,message:'New firmware is ready for your module.'};}return {label:'Re-install',enabled:true,message:'Your module is up to date.'};}
+  const midiModels={
+    virtual:{target:'bearamin-virtual-rp2040',hardware:'waveshare-rp2040-zero',url:'installer/Bearamin-Virtual-MIDI.bin',address:0x10004000,max:0xfc000},
+    lite:{target:'bearamin-lite-midi-prototype',hardware:'bearcv-dual-mcp4728-v1',url:'installer/Bearamin-Lite-MIDI-app.bin',max:0x140000},
+    slofo:{target:'slofo-rp2350-matrix',hardware:'waveshare-rp2350-matrix',url:'installer/SloFO-MIDI.bin',address:0x10010000,max:0x1f0000}
+  };
+  function validateMidi(v,model='virtual'){
+    const spec=midiModels[model];
+    if(!spec||!v||v.schema!==1||v.target!==spec.target||v.hardware!==spec.hardware||v.abi!==1||v.method!=='sysex'||v.url!==spec.url||!Number.isSafeInteger(v.size)||v.size<512||v.size>spec.max||typeof v.version!=='string'||!/^(\d+\.){3}\d+$/.test(v.version)||v.version.split('.').some(x=>!Number.isSafeInteger(Number(x)))||!/^[a-f0-9]{64}$/.test(v.sha256)||(spec.address!==undefined&&v.address!==spec.address)||(model==='lite'&&v.address!==undefined))throw Error('MIDI firmware information could not be verified.');
+    if(model!=='virtual'&&(!Number.isSafeInteger(v.build)||v.build<0))throw Error('MIDI firmware build could not be verified.');
+    if(model==='lite'&&!/^[a-f0-9]{64}$/.test(v.imageSha256))throw Error('MIDI application digest could not be verified.');
+    return v;
+  }
+  function midiReady(device,release){
+    if(!device||device.capabilities?.update!=='sysex'||!midiModels[device.model]||device.hardware!==midiModels[device.model].hardware)return false;
+    try{validateMidi(release,device.model);}catch{return false;}
+    return device.model==='virtual'||device.capabilities.updateAbi===release.abi;
+  }
+  function usbMidiReconnect(device,release){
+    if(device?.model!=='lite'||device.hardware!=='bearcv-dual-mcp4728-v1'||device.updateTarget!=='BEARAMIN-LITE-USB-MIDI-OTA1'||device.capabilities?.update==='sysex')return false;
+    try{validateMidi(release,'lite');return true;}catch{return false;}
+  }
+  root.BearaminInstall={usbMidiReconnect,midiModels,midiReady,validateSlofoUf2,validateMidi,versionState,validate,verify,manifest,models,validateFamily,verifyFamily,familyIdentity};if(typeof module!=='undefined')module.exports=root.BearaminInstall;
 })(typeof window!=='undefined'?window:globalThis);

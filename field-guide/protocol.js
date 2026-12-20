@@ -25,11 +25,11 @@
     if(!release)return {label:'Update',enabled:false,message:'No firmware release is available yet.'};
     if(!Number.isSafeInteger(device.build)||!Number.isSafeInteger(release.build))return {label:'Update',enabled:false,message:'Firmware version could not be verified.'};
     if(device.build>release.build)return {label:'Update',enabled:false,message:'Your device has newer firmware than the website.'};
-    if(device.build===release.build){if(device.digest!==release.imageSha256)return {label:'Update',enabled:false,message:'This version does not match the published release.'};return {label:'Re-install',enabled:true,message:'Your Bearamin is up to date.'};}
-    return {label:'Update',enabled:true,message:'New firmware is ready for your Bearamin.'};
+    if(device.build===release.build){if(device.digest!==release.imageSha256)return {label:'Update',enabled:false,message:'This version does not match the published release.'};return {label:'Re-install',enabled:true,message:'Your module is up to date.'};}
+    return {label:'Update',enabled:true,message:'New firmware is ready for your module.'};
   }
   function validIdentity(v) {
-    return v&&v.protocol===1&&['lite','virtual'].includes(v.model)&&typeof v.uid==='string'&&v.uid.length>0&&v.uid.length<=96&&typeof v.hardware==='string'&&typeof v.version==='string'&&Number.isSafeInteger(v.build)&&v.build>=0&&v.capabilities&&typeof v.capabilities==='object';
+    return v&&v.protocol===1&&(v.model!=='slofo'||v.hardware==='waveshare-rp2350-matrix')&&['lite','virtual','slofo'].includes(v.model)&&typeof v.uid==='string'&&v.uid.length>0&&v.uid.length<=96&&typeof v.hardware==='string'&&typeof v.version==='string'&&Number.isSafeInteger(v.build)&&v.build>=0&&v.capabilities&&typeof v.capabilities==='object';
   }
   root.BearaminProtocol={encode,decode,updateState,validIdentity};
   if(typeof module!=='undefined')module.exports=root.BearaminProtocol;

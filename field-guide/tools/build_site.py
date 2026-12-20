@@ -3,7 +3,7 @@
 import argparse, hashlib, json, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 PRODUCTS={'lite':'bearamin-lite-','virtual':'bearamin-virtual-','full':'bearamin-beta.'}
-STATIC=('style.css','app.js','protocol.js','install-protocol.js','install.css','panel.png')
+STATIC=('style.css','app.js','protocol.js','install-protocol.js','install.css','panel.png','boot-slofo.png','boot-bearamin.png','usb-help.html')
 def read_release(directory, product):
  m=json.loads((directory/'metadata.json').read_text())
  if m.get('schema')!=1 or m.get('product')!=product or type(m.get('build')) is not int or m['build']<0:raise ValueError('Invalid release identity')
@@ -16,6 +16,31 @@ def read_release(directory, product):
   if len(b)!=claim['size'] or hashlib.sha256(b).hexdigest()!=claim['sha256']:raise ValueError('Release size/hash mismatch')
  return m
 
+
+MIDI_SPECS={
+ 'slofo':('slofo-rp2350-matrix','waveshare-rp2350-matrix','installer/SloFO-MIDI.bin',0x1f0000,0x10010000),
+ 'lite':('bearamin-lite-midi-prototype','bearcv-dual-mcp4728-v1','installer/Bearamin-Lite-MIDI-app.bin',0x140000,None),
+}
+def validate_midi(directory, installer, model, full):
+ m=installer.get('midi')
+ if m is None:return None
+ target,hardware,url,limit,address=MIDI_SPECS[model]
+ if (m.get('schema'),m.get('target'),m.get('hardware'),m.get('method'),m.get('abi'),m.get('url'),m.get('version'),m.get('build'))!=(1,target,hardware,'sysex',1,url,installer['version'],installer['build']):raise ValueError('Wrong MIDI update identity/ABI')
+ if (address is None and 'address' in m) or (address is not None and m.get('address')!=address):raise ValueError('Wrong MIDI update address')
+ if type(m.get('size')) is not int or not 512<=m['size']<=limit:raise ValueError('MIDI update bounds rejected')
+ path=directory/Path(url).name
+ if path.is_symlink():raise ValueError('Symlink MIDI update rejected')
+ raw=path.read_bytes()
+ if len(raw)!=m['size'] or hashlib.sha256(raw).hexdigest()!=m.get('sha256'):raise ValueError('MIDI update hash/size mismatch')
+ if model=='lite':
+  if raw[0]!=0xe9 or len(raw)<32 or hashlib.sha256(raw[:-32]).digest()!=raw[-32:] or m.get('imageSha256')!=raw[-32:].hex() or full[0x10000:0x10000+len(raw)]!=raw:raise ValueError('Lite OTA image differs from full installer')
+ else:
+  import struct
+  if b'SLOFO-RP2350-MIDI-ABI1\0' not in raw:raise ValueError('Missing SloFO updater ABI marker')
+  pages={struct.unpack_from('<I',full,i+12)[0]:full[i+32:i+288] for i in range(0,len(full),512)}
+  expected=b''.join(pages.get(address+i,b'') for i in range(0,len(raw),256))[:len(raw)]
+  if expected!=raw:raise ValueError('SloFO MIDI image differs from full installer')
+ return m,raw
 
 def validate_slofo(directory):
  m=read_release(directory,'slofo');r=m['installer']
@@ -32,6 +57,7 @@ def validate_slofo(directory):
   if struct.unpack_from('<8I',b)!=(0x0a324655,0x9e5d5157,0x2000,a,256,i,n,0xe48bff59) or struct.unpack_from('<I',b,508)[0]!=0x0ab16f30 or a%256 or not 0x10000000<=a<=0x10ff0000-256 or a in seen:raise ValueError('Wrong SloFO UF2 target/layout')
   seen.add(a)
  if 0x10000000 not in seen:raise ValueError('SloFO bootstrap image required')
+ validate_midi(directory,r,'slofo',data)
  return r,data
 
 def assemble(source, releases, destination):
@@ -45,6 +71,8 @@ def assemble(source, releases, destination):
  import struct
  full=(releases/'lite/Bearamin-Lite-MIDI.bin').read_bytes();app=(releases/'lite/Bearamin-Lite-MIDI-app.bin').read_bytes()
  if len(full)!=4194304 or full[0]!=0xe9 or struct.unpack_from('<H',full,12)[0]!=9 or full[0x10000:0x10000+len(app)]!=app or hashlib.sha256(app[:-32]).digest()!=app[-32:] or lr['imageSha256']!=app[-32:].hex():raise ValueError('Invalid Lite image')
+ lm=validate_midi(releases/'lite',lr,'lite',full)
+ sm=validate_midi(releases/'slofo',sr,'slofo',sd)
  # Reuse the firmware-specific UF2 / MIDI ABI / bridge partition validation.
  from family_artifacts import validate
  with tempfile.TemporaryDirectory() as tmp:
@@ -65,6 +93,9 @@ def assemble(source, releases, destination):
   if len(data)!=r['size'] or hashlib.sha256(data).hexdigest()!=r['sha256']:raise ValueError('Catalog does not match payload')
   (destination/r['url']).write_bytes(data)
  (destination/sr['url']).write_bytes(sd)
+ for item in (lm,sm):
+  if item:
+   meta,payload=item;(destination/meta['url']).write_bytes(payload)
  (destination/'installer/release.json').write_text(json.dumps(lr,indent=2)+'\n')
  (destination/'installer/family.json').write_text(json.dumps({'schema':1,'products':{'virtual':vr,'bridge':bridge,'slofo':sr}},indent=2)+'\n')
  (destination/'firmware/latest.json').write_text('{"schema":1,"products":{}}\n')
