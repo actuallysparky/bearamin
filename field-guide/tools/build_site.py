@@ -3,7 +3,7 @@
 import argparse, hashlib, json, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 PRODUCTS={'lite':'bearamin-lite-','virtual':'bearamin-virtual-','full':'bearamin-beta.'}
-STATIC=('style.css','app.js','protocol.js','install-protocol.js','install.css','panel.png','boot-slofo.png','boot-bearamin.png','usb-help.html','bootsel.html')
+STATIC=('style.css','app.js','protocol.js','install-protocol.js','install.css','panel.png','boot-slofo.png','boot-bearamin.png','usb-help.html','bootsel.html','manuals/Bearamin-Lite-User-Manual.pdf','manuals/Bearamin-Virtual-User-Manual.pdf','manuals/SloFO-User-Manual.pdf')
 def read_release(directory, product):
  m=json.loads((directory/'metadata.json').read_text())
  if m.get('schema')!=1 or m.get('product')!=product or type(m.get('build')) is not int or m['build']<0:raise ValueError('Invalid release identity')
@@ -82,7 +82,9 @@ def assemble(source, releases, destination):
   for name,d in [('Bearamin-Virtual-MIDI.bin',releases/'virtual'),('TDongleBridge.bin',releases/'lite'),('partition-table.bin',releases/'lite')]:shutil.copyfile(d/name,p/name)
   (p/'family.json').write_text(json.dumps({'schema':1,'products':{'virtual':vr,'bridge':bridge}}));validate(p)
  destination.mkdir(parents=True,exist_ok=True)
- for name in STATIC:shutil.copyfile(source/name,destination/name)
+ for name in STATIC:
+  (destination/name).parent.mkdir(parents=True,exist_ok=True)
+  shutil.copyfile(source/name,destination/name)
  # Root is the friendly installer; guide.html retains the musical settings page.
  (destination/'guide.html').write_text((source/'index.html').read_text())
  for name in ('index.html','install.html'):(destination/name).write_text((source/'install.html').read_text().replace('href="index.html','href="guide.html'))
@@ -99,7 +101,7 @@ def assemble(source, releases, destination):
  (destination/'installer/release.json').write_text(json.dumps(lr,indent=2)+'\n')
  (destination/'installer/family.json').write_text(json.dumps({'schema':1,'products':{'virtual':vr,'bridge':bridge,'slofo':sr}},indent=2)+'\n')
  (destination/'firmware/latest.json').write_text('{"schema":1,"products":{}}\n')
- for name in ('index.html','install.html','guide.html'):
+ for name in ('index.html','install.html','guide.html','usb-help.html','bootsel.html'):
   p=destination/name;s=p.read_text()
   for asset in (*STATIC,'install.js'):
    if (destination/asset).is_file():s=s.replace('"'+asset+'"','"'+asset+'?v='+hashlib.sha256((destination/asset).read_bytes()).hexdigest()[:16]+'"')
