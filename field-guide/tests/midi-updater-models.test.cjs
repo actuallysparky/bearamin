@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const I=require('../install-protocol.js'),P=require('../protocol.js');
-function release(model){const s=I.midiModels[model];return {schema:1,target:s.target,hardware:s.hardware,url:s.url,method:'sysex',abi:1,version:model==='slofo'?'2026.12.20.1':'0.2.1.0',build:1,size:1024,sha256:'a'.repeat(64),...(s.address!==undefined?{address:s.address}:{}),...(model==='lite'?{imageSha256:'b'.repeat(64)}:{})};}
+function release(model){const s=I.midiModels[model];return {schema:1,target:s.target,hardware:s.hardware,url:s.url,method:'sysex',abi:1,version:model==='slofo'?'2026.12.20.1':'0.2.1.0',build:1,size:model==='slofo'?4096:1024,sha256:'a'.repeat(64),...(s.address!==undefined?{address:s.address}:{}),...(model==='lite'?{imageSha256:'b'.repeat(64)}:{})};}
 function device(model){return {protocol:1,model,uid:'fixture-unit',hardware:I.midiModels[model].hardware,version:'0.0.0.1',build:0,capabilities:{update:'sysex',updateAbi:1,settings:false,field:false,diagnostics:false,display:false}};}
 test('each MIDI model pins exact ABI target hardware download and address bounds',()=>{for(const model of ['virtual','lite','slofo']){const r=release(model);assert.equal(I.validateMidi(r,model),r);for(const [key,value] of [['target','another-device'],['hardware','another-board'],['url','https://other.invalid/x.bin'],['abi',2],['size',I.midiModels[model].max+1],['size',0],['sha256','invalid'],['version','2026.12.20']])assert.throws(()=>I.validateMidi({...r,[key]:value},model));assert.throws(()=>I.validateMidi({...r,address:1234},model));}});
 test('SloFo supports a year component while new routes require explicit ABI capability',()=>{const r=release('slofo'),d=device('slofo');assert.equal(P.validIdentity(d),true);assert.equal(I.midiReady(d,r),true);assert.equal(I.midiReady({...d,capabilities:{update:'sysex'}},r),false);assert.equal(I.midiReady({...d,capabilities:{update:'sysex',updateAbi:2}},r),false);assert.equal(I.midiReady({...d,hardware:'waveshare-rp2040-zero'},r),false);assert.equal(I.midiReady(d,release('virtual')),false);assert.equal(I.versionState('2026.12.19.1',r.version).enabled,true);});
@@ -15,3 +15,5 @@ test('updater-capable Lite discovered over Bluetooth requests USB MIDI without f
  vm.runInContext('device=fixture;installerRelease=hosted;globalThis.view=systemPage();',context);
  assert.match(context.view,/Connect USB MIDI/);assert.match(context.view,/Connect a data USB cable/);assert.doesNotMatch(context.view,/install updates by USB|href="install.html">Update/);
 });
+
+test('SloFo rejects partial-sector MIDI payloads while other models retain their sizes',()=>{for(const size of [512,1024,4095,4097])assert.throws(()=>I.validateMidi({...release('slofo'),size},'slofo'),/4 KiB/);for(const model of ['lite','virtual'])assert.equal(I.validateMidi({...release(model),size:700},model).size,700);});

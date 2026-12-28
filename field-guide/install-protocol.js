@@ -17,9 +17,19 @@
   function validateMidi(v,model='virtual'){
     const spec=midiModels[model];
     if(!spec||!v||v.schema!==1||v.target!==spec.target||v.hardware!==spec.hardware||v.abi!==1||v.method!=='sysex'||v.url!==spec.url||!Number.isSafeInteger(v.size)||v.size<512||v.size>spec.max||typeof v.version!=='string'||!/^(\d+\.){3}\d+$/.test(v.version)||v.version.split('.').some(x=>!Number.isSafeInteger(Number(x)))||!/^[a-f0-9]{64}$/.test(v.sha256)||(spec.address!==undefined&&v.address!==spec.address)||(model==='lite'&&v.address!==undefined))throw Error('MIDI firmware information could not be verified.');
+    if(model==='slofo'&&v.size%4096)throw Error('SloFo MIDI firmware must include complete 4 KiB flash sectors.');
     if(model!=='virtual'&&(!Number.isSafeInteger(v.build)||v.build<0))throw Error('MIDI firmware build could not be verified.');
     if(model==='lite'&&!/^[a-f0-9]{64}$/.test(v.imageSha256))throw Error('MIDI application digest could not be verified.');
     return v;
+  }
+  function verifyUpdatedIdentity(actual,target,release){
+    if(!actual||actual.uid!==target.uid||actual.model!==target.model||actual.hardware!==target.hardware)throw Error('A different module answered. Reconnect the module you updated to confirm its firmware.');
+    if(actual.version!==release.version)throw Error(`Your module returned with firmware ${actual.version}, not ${release.version}. The update has not been confirmed.`);
+    // Existing Virtual firmware deliberately reports build0; its four-part
+    // version is the release identity. New SloFo/Lite routes report the build.
+    const expectedBuild=target.model==='virtual'?0:release.build;
+    if(actual.build!==expectedBuild)throw Error('Your module returned with an unexpected firmware build. The update has not been confirmed.');
+    return true;
   }
   function midiReady(device,release){
     if(!device||device.capabilities?.update!=='sysex'||!midiModels[device.model]||device.hardware!==midiModels[device.model].hardware)return false;
@@ -30,5 +40,5 @@
     if(device?.model!=='lite'||device.hardware!=='bearcv-dual-mcp4728-v1'||device.updateTarget!=='BEARAMIN-LITE-USB-MIDI-OTA1'||device.capabilities?.update==='sysex')return false;
     try{validateMidi(release,'lite');return true;}catch{return false;}
   }
-  root.BearaminInstall={usbMidiReconnect,midiModels,midiReady,validateSlofoUf2,validateMidi,versionState,validate,verify,manifest,models,validateFamily,verifyFamily,familyIdentity};if(typeof module!=='undefined')module.exports=root.BearaminInstall;
+  root.BearaminInstall={verifyUpdatedIdentity,usbMidiReconnect,midiModels,midiReady,validateSlofoUf2,validateMidi,versionState,validate,verify,manifest,models,validateFamily,verifyFamily,familyIdentity};if(typeof module!=='undefined')module.exports=root.BearaminInstall;
 })(typeof window!=='undefined'?window:globalThis);

@@ -28,6 +28,7 @@ def validate_midi(directory, installer, model, full):
  if (m.get('schema'),m.get('target'),m.get('hardware'),m.get('method'),m.get('abi'),m.get('url'),m.get('version'),m.get('build'))!=(1,target,hardware,'sysex',1,url,installer['version'],installer['build']):raise ValueError('Wrong MIDI update identity/ABI')
  if (address is None and 'address' in m) or (address is not None and m.get('address')!=address):raise ValueError('Wrong MIDI update address')
  if type(m.get('size')) is not int or not 512<=m['size']<=limit:raise ValueError('MIDI update bounds rejected')
+ if model=='slofo' and m['size']%4096:raise ValueError('SloFo MIDI firmware must include complete 4 KiB flash sectors')
  path=directory/Path(url).name
  if path.is_symlink():raise ValueError('Symlink MIDI update rejected')
  raw=path.read_bytes()
