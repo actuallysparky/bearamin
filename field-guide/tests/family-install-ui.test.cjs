@@ -2,7 +2,7 @@
 const test=require('node:test'), assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm'), crypto=require('node:crypto');
 const I=require('../install-protocol.js'),P=require('../protocol.js');
 function harness(model,version="0.2.0.1",updater=false){
- const elements=new Map();const element=id=>{if(!elements.has(id))elements.set(id,{hidden:true,disabled:false,checked:false,textContent:'',addEventListener(){},setAttribute(k,v){this[k]=v;},replaceChildren(...children){this.children=children;},append(v){(this.children||=[]).push(v);}});return elements.get(id);};
+ const elements=new Map();const element=id=>{if(!elements.has(id))elements.set(id,{hidden:true,disabled:false,checked:false,scrollIntoView(options){this.scrolled=options;},textContent:'',addEventListener(){},setAttribute(k,v){this[k]=v;},replaceChildren(...children){this.children=children;},append(v){(this.children||=[]).push(v);}});return elements.get(id);};
  const bytes=new Uint8Array(model==='bridge'?16*1024*1024:512), spec=I.models[model];
  const release={schema:1,target:spec.target,hardware:spec.hardware,url:spec.url,method:spec.method,size:bytes.length,build:1,version,sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
  if(updater)release.midi={...release,abi:1,address:0x10004000,method:'sysex',url:'installer/Bearamin-Virtual-MIDI.bin'};
@@ -17,4 +17,6 @@ test('connected Virtual offers UF2 and never enables ESP flashing',async()=>{con
 
 test("current Virtual leads to play without downloading firmware",async()=>{const h=harness("virtual");await h.connect();assert.equal(h.element("ready").hidden,false);assert.equal(h.element("installation").hidden,true);assert.equal(h.element("play-guide").href,"index.html?connect=1&model=virtual");});
 
-test("MIDI-capable older Virtual leads to an update in Field Guide",async()=>{const h=harness("virtual","0.3.0.1",true);await h.connect();assert.equal(h.element("ready").hidden,false);assert.equal(h.element("play-guide").textContent,"Update ↗");assert.equal(h.element("play-guide").href,"index.html?connect=1&model=virtual&update=1");assert.equal(h.element("usb-install").hidden,true);});
+test("MIDI-capable older Virtual leads to an update in Field Guide",async()=>{const h=harness("virtual","0.3.0.1",true);await h.connect();assert.equal(h.element("ready").hidden,false);assert.equal(h.element("play-guide").textContent,"Update ↗");assert.equal(h.element("play-guide").href,"index.html?connect=1&model=virtual&update=1");assert.equal(h.element("ready").scrolled.block,"start");assert.equal(h.element("usb-install").hidden,true);});
+
+test("connection result is the first card, above introduction and setup",()=>{const html=fs.readFileSync(require.resolve('../install.html'),'utf8');const card=html.indexOf('id="ready"');assert.ok(card>0&&card<html.indexOf('class="hero compact"'));assert.ok(card<html.indexOf('id="discovery"')&&card<html.indexOf('id="manuals"'));});
