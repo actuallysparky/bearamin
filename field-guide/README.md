@@ -6,9 +6,9 @@ One friendly place for Bearamin Lite and Virtual settings and firmware.
 
 Connect your device, choose **Connect**, and the guide identifies it. A current device leads to **Let's play**; an older device leads to **Update**. MIDI and gestures share one tab, while System contains connection help, diagnostics and firmware information. Each setting shows its current value and help with its default.
 
-USB MIDI works with Lite and Virtual. Lite also connects through Bluetooth MIDI after connection in your computer's MIDI settings. Use a Web MIDI browser such as Chrome or Edge over HTTPS. Virtual's first installation uses UF2; later compatible updates use MIDI.
+USB MIDI works with Lite, Virtual and SloFO. Lite also connects through Bluetooth MIDI after connection in your computer's MIDI settings. Use a Web MIDI browser such as Chrome or Edge over HTTPS. Virtual's first installation uses UF2; later compatible updates use MIDI.
 
-The public page offers only the latest firmware for each device. Full Bearamin keeps its sidecar web interface.
+The public page offers only the latest firmware for each device. Some earlier Lite builds may need a one-time USB hardware installation if MIDI transfer stalls. The USB installer can reset stored settings and Bluetooth pairings; write down your settings first. After the newer firmware is installed, MIDI updates use the improved transfer protocol. Full Bearamin keeps its sidecar web interface.
 
 [Open the Field Guide](https://actuallysparky.github.io/bearamin/) · [Bearamin family](<../README.md>)
 

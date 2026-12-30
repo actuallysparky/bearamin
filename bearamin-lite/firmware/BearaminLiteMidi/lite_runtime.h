@@ -56,7 +56,7 @@ void queueReply(Endpoint&e,JsonDocument&doc){
 void releasePerformance(Endpoint&e){e.release();}
 void identify(JsonObject data,bool isBle){
   data["protocol"]=1;data["model"]="lite";data["hardware"]="bearcv-dual-mcp4728-v1";data["uid"]=uid;data["version"]=LITE_VERSION;data["build"]=LITE_BUILD_ID;data["digest"]=digest;data["updateTarget"]="BEARAMIN-LITE-USB-MIDI-OTA1";data["transport"]=isBle?"Bluetooth MIDI":"USB MIDI";
-  auto caps=data["capabilities"].to<JsonObject>();caps["settings"]=true;caps["field"]=true;caps["fieldRates"].to<JsonArray>().add(15);caps["diagnostics"]=true;caps["display"]=true;caps["ble"]=true;if(isBle)caps["update"]=false;else {caps["update"]="sysex";caps["updateAbi"]=1;caps["updateChunkSize"]=256;}
+  auto caps=data["capabilities"].to<JsonObject>();caps["settings"]=true;caps["field"]=true;caps["fieldRates"].to<JsonArray>().add(15);caps["diagnostics"]=true;caps["display"]=true;caps["ble"]=true;if(isBle)caps["update"]=false;else {caps["update"]="sysex";caps["updateAbi"]=1;caps["updateChunkSize"]=256;caps["updateChunkCodec"]="base64";}
 }
 void diagnostics(JsonObject data){
   data["commissioning"]=lite_commission::name(commissioning::sequence.phase);data["commissioningFailure"]=lite_commission::name(commissioning::sequence.failure);data["imuInitialized"]=imuReady;data["imuGravityReads"]=commissioning::gravityReads;data["imuGravitySamples"]=commissioning::gravitySamples;data["imuCTRL2"]=commissioning::gravityCtrl2;data["imuGravityG2"]=commissioning::gravitySquared;
@@ -217,7 +217,7 @@ void loop(){
   if(!midiUpdater.active&&!commissioning::sequence.active()){samplePerformance(usb);samplePerformance(ble);}
   bool due=now-lastMidiMs>=1000u/config.rate;if(due)lastMidiMs=now;
   transmit(usb,false,due&&!midiUpdater.active);transmit(ble,true,due&&!midiUpdater.active);
-  receiveUsb();receiveBle();usb.decoder.expire(now);ble.decoder.expire(now);
+  receiveUsb();receiveBle();const uint32_t rxNow=millis();usb.decoder.expire(rxNow);ble.decoder.expire(rxNow);
   if(!midiUpdater.active&&!commissioning::sequence.active()){preview(usb);preview(ble);}
   static bool wasOpen=true;bool open=lite::pairingOpen(now,pairStart.load());if(open!=wasOpen){wasOpen=open;advDirty=true;}if(server&&advDirty.exchange(false))advertise();
   if(resetAfterMs&&int32_t(now-resetAfterMs)>=0&&!usb.length&&!ble.length)resetBonds();

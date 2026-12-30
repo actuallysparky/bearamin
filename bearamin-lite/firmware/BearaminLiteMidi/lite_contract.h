@@ -38,7 +38,7 @@ class Decoder {
  public:
   char json[kMaxJson+1]={};uint32_t rejected=0;
   void reset(){prefix_=size_=group_=0;active_=false;}
-  void expire(uint32_t now){if(active_&&uint32_t(now-started_)>1000){++rejected;reset();}}
+  void expire(uint32_t now){if(active_&&int32_t(now-started_)>1000){++rejected;reset();}}
   bool feed(uint8_t v,uint32_t now){
     expire(now);
     if(v>=0xf8)return false;

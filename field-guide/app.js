@@ -52,7 +52,7 @@ function sync(){document.querySelector('.live-rail').hidden=['bridge','slofo'].i
 }
 function updateStatusCard(){
   if(!updateOutcome)return '';
-  const titles={transferring:'Sending firmware…',restarting:'Firmware sent. Waiting for your module.',verified:'Update verified.',failed:'Update not confirmed.'};
+  const titles={transferring:'Sending firmware…',restarting:'Firmware sent. Waiting for your module.',verified:'Update verified.',restarted:'Your module is back.',failed:'Update not confirmed.'};
   const recovery=updateOutcome.phase==='failed'?`<p>Keep your module connected via USB. If it still does not answer, <a href="bootsel.html#${html(updateOutcome.target.model)}">follow the USB recovery steps ↗</a>.</p>`:'';
   return card('FIRMWARE UPDATE',titles[updateOutcome.phase],`<p id="update-progress-message" role="status" aria-live="polite">${html(updateOutcome.message)}</p>${recovery}`);
 }
@@ -78,7 +78,7 @@ function systemPage(){
 }
 function render(){hideHelp();$('breadcrumb').textContent=`FIELD GUIDE / ${page==='midi'?(device?.model==='slofo'?'YOUR SLOFO':'MIDI & GESTURES'):'SYSTEM'}`;document.querySelectorAll('nav [data-page]').forEach(b=>{if(b.dataset.page==='midi')b.innerHTML='<span>01</span> '+(device?.model==='slofo'?'Your SloFo':'MIDI & gestures');b.dataset.page===page?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');});$('content').innerHTML=updateStatusCard()+(page==='midi'?midiPage():systemPage());sync();}
 function modal(title,body,confirm,label){$('modal-body').innerHTML=`<h2>${title}</h2>${body}${confirm?`<div class="actions">${action(confirm,label,'primary')}</div>`:''}`;$('modal').showModal();}
-function request(op,data={},timeout=8000){if(!device||!output)return Promise.reject(Error('Connect your module first.'));const request=nextRequest++;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(request);reject(Error('Your module did not respond. Reconnect and try again.'));},timeout);pending.set(request,{resolve,reject,timer,op,uid:device.uid});try{output.send(P.encode({op,request,uid:device.uid,data}));}catch(e){clearTimeout(timer);pending.delete(request);reject(e);}});}
+function request(op,data={},timeout=8000){if(!device||!output)return Promise.reject(Error('Connect your module first.'));const request=nextRequest++;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(request);const error=Error('Your module did not respond. Reconnect and try again.');error.code='MIDI_REPLY_TIMEOUT';error.operation=op;reject(error);},timeout);pending.set(request,{resolve,reject,timer,op,uid:device.uid});try{output.send(P.encode({op,request,uid:device.uid,data}));}catch(e){clearTimeout(timer);pending.delete(request);reject(e);}});}
 function bridgeMessage(data){const bytes=Array.from(data||[]);if(bytes.length!==10||bytes[0]!==0xf0||bytes[1]!==0x7d||bytes[2]!==0x41||bytes[3]!==0x42||bytes[4]!==3||bytes[5]!==0x22||bytes[9]!==0xf7)return null;if(![0,1].includes(bytes[7])||![0,1,2].includes(bytes[8]))return null;return {request:bytes[6],enabled:bytes[7]===1,result:bytes[8]};}
 function bridgeRequestPeerThru(command,enabled){if(!output||device?.model!=='bridge')return Promise.reject(Error('Connect the T-Dongle first.'));const request=bridgeRequest++&0x7f||1;const bytes=command===0x20?[0xf0,0x7d,0x41,0x42,3,command,request,0xf7]:[0xf0,0x7d,0x41,0x42,3,command,request,enabled?1:0,0xf7];return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{bridgePending.delete(request);reject(Error('The bridge did not answer. Reconnect and try again.'));},4000);bridgePending.set(request,{resolve,reject,timer});try{output.send(new Uint8Array(bytes));}catch(e){clearTimeout(timer);bridgePending.delete(request);reject(e);}});}
 async function setBridgePeerThru(enabled) {
@@ -105,7 +105,7 @@ function receive(event,port){const bridge=bridgeMessage(event.data);if(bridge&&p
   const wait=pending.get(msg.request);if(wait){if(msg.op!==wait.op&&msg.op!=='error')return;clearTimeout(wait.timer);pending.delete(msg.request);msg.op==='error'?wait.reject(Error(msg.error||'The device could not apply this change.')):wait.resolve(msg.data);return;}
   if(msg.op==='field'&&msg.data&&Array.isArray(msg.data.mm)&&msg.data.mm.length===64&&msg.data.mm.every(v=>v===null||(Number.isFinite(v)&&v>0&&v<=4000))){frame=msg.data;lastFrame=Date.now();if(!paused)paint();}
 }
-async function disconnect(){generation++;for(const q of pending.values()){clearTimeout(q.timer);q.reject(Error('Device disconnected.'));}pending.clear();for(const q of bridgePending.values()){clearTimeout(q.timer);q.reject(Error('Device disconnected.'));}bridgePending.clear();bridgePeerThru=null;device=null;input=null;output=null;saved=null;draft=null;frame=null;lastFrame=0;render();paint();if(access)for(const port of access.inputs.values())port.onmidimessage=null;}
+async function disconnect(){generation++;for(const q of pending.values()){clearTimeout(q.timer);const error=Error('Device disconnected.');error.code='MIDI_DISCONNECTED';error.operation=q.op;q.reject(error);}pending.clear();for(const q of bridgePending.values()){clearTimeout(q.timer);q.reject(Error('Device disconnected.'));}bridgePending.clear();bridgePeerThru=null;device=null;input=null;output=null;saved=null;draft=null;frame=null;lastFrame=0;render();paint();if(access)for(const port of access.inputs.values())port.onmidimessage=null;}
 async function discoverMidiDevices(midi,timeout=8000){
   const inputs=[...midi.inputs.values()].filter(p=>p.state!=='disconnected'&&/bearamin|slofo/i.test(p.name||''));
   const outputs=[...midi.outputs.values()].filter(p=>p.state!=='disconnected'&&/bearamin|slofo/i.test(p.name||''));
@@ -133,12 +133,12 @@ function observeUpdateDisconnect(event){
 }
 function watchMidiState(){if(access)access.onstatechange=event=>{observeUpdateDisconnect(event);if(device&&(input?.state==='disconnected'||output?.state==='disconnected'))disconnect();};}
 const updateDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-async function confirmMidiUpdate(target,expected){
+async function confirmMidiUpdate(target,expected,{requireObservedRestart=false}={}){
   const token=generation;
   if(!access)access=await navigator.requestMIDIAccess({sysex:true});
   // Finish acknowledges a verified staging commit, not a successful application boot.
   // Give the device time to leave its old USB session before probing fresh endpoints.
-  const requireRestart=identicalReinstall(target,expected);
+  const requireRestart=requireObservedRestart||identicalReinstall(target,expected);
   const deadline=Date.now()+45000;
   await updateDelay(1500);
   while(Date.now()<deadline){
@@ -146,11 +146,29 @@ async function confirmMidiUpdate(target,expected){
     observeUpdateDisconnect();
     const found=await discoverMidiDevices(access,1500);
     const same=found.find(d=>d.device.uid===target.uid);
-    if(same){BearaminInstall.verifyUpdatedIdentity(same.device,target,expected);if(!requireRestart||updateOutcome?.disconnected)return same;}
+    if(same){
+      // A stale response from the old app can arrive before USB disconnects.
+      // Only the requested UID/model/hardware and expected release can succeed.
+      if(same.device.model!==target.model||same.device.hardware!==target.hardware)throw Error('A different module answered. Reconnect the module you updated.');
+      if(same.device.version===expected.version&&same.device.build===(target.model==='virtual'?0:expected.build)){
+        BearaminInstall.verifyUpdatedIdentity(same.device,target,expected);
+        if(target.model==='lite'&&same.device.digest!==expected.imageSha256)throw Error('The installed firmware digest does not match the release.');
+        if(!requireRestart||updateOutcome?.disconnected)return same;
+      }
+    }
     await updateDelay(500);
   }
   if(requireRestart&&!updateOutcome?.disconnected)throw Error('The module did not disconnect and return after its firmware was sent. The reinstall has not been confirmed.');
   throw Error(`Firmware was sent, but ${names[target.model]} has not returned with ${expected.version}. The update has not been confirmed.`);
+}
+function matchingDevices(devices,query){
+  const model=query.get('model'),uid=query.get('uid');
+  if(uid&&!model)throw Error('The previously selected module could not be identified.');
+  if(!model)return devices;
+  if(!Object.hasOwn(names,model))throw Error('Unknown module selection.');
+  const matches=devices.filter(d=>d.device.model===model&&(!uid||d.device.uid===uid));
+  if(!matches.length)throw Error(uid?'The selected module did not answer. Reconnect that module to continue.':'The requested module did not answer. Connect it to continue.');
+  return matches;
 }
 async function connect(){if(device){if(dirty()){modal('Discard unsaved changes?','<p>Disconnecting will discard the changes you have not saved.</p>','disconnect-confirm','Disconnect');return;}return disconnect();}
   if(!window.isSecureContext)return toast('Open Field Guide using HTTPS to connect.');
@@ -158,15 +176,17 @@ async function connect(){if(device){if(dirty()){modal('Discard unsaved changes?'
   busy=true;sync();const token=++generation;
   try{access=await navigator.requestMIDIAccess({sysex:true});if(token!==generation)return;
     watchMidiState();
-    const devices=await discoverMidiDevices(access);if(!devices.length)throw Error('Your module didn’t answer Field Guide. Follow the MIDI connection help and try again.');
-    // A product is never chosen manually. More than one verified physical device requires selection.
+    const discovered=await discoverMidiDevices(access);if(token!==generation)return;if(!discovered.length)throw Error('Your module didn’t answer Field Guide. Follow the MIDI connection help and try again.');
+    // Honor the exact discovery selection handed off from the installer.
+    // Multiple matching physical devices still require explicit selection.
+    const devices=matchingDevices(discovered,new URLSearchParams(location.search));
     if(devices.length>1){modal('Choose your module',devices.map((d,i)=>`<p>${action('choose-'+i,html(names[d.device.model])+' · '+html(d.device.uid))}</p>`));devices.forEach((d,i)=>actions['choose-'+i]=async()=>{$('modal').close();await attach(d);});}
     else await attach(devices[0]);
   }catch(e){toast(e.name==='SecurityError'||e.name==='NotAllowedError'?'Allow MIDI access to connect your module.':e.message);}finally{busy=false;render();}
 }
 async function attach(found,{afterUpdate=false}={}){device=found.device;input=found.input;output=found.output;
   if(updateOutcome?.phase==='failed'&&device.uid===updateOutcome.target.uid&&(!identicalReinstall(updateOutcome.target,updateOutcome.expected)||updateOutcome.committed&&updateOutcome.disconnected)){try{BearaminInstall.verifyUpdatedIdentity(device,updateOutcome.target,updateOutcome.expected);updateOutcome.phase='verified';updateOutcome.message=`Update verified. ${names[device.model]} is running ${device.version}.`;}catch{}}
-  if(updateOutcome?.phase==='verified'&&device.uid!==updateOutcome.target.uid)updateOutcome=null;
+  if(['verified','restarted'].includes(updateOutcome?.phase)&&device.uid!==updateOutcome.target.uid)updateOutcome=null;
 render();if(device.model==='bridge'){try{bridgePeerThru=await bridgeRequestPeerThru(0x20);}catch(e){toast(e.message);}render();return;}if(!device.capabilities.settings){render();if(!afterUpdate&&new URLSearchParams(location.search).get('update')==='1'){await loadCatalog();if(new URLSearchParams(location.search).get('reinstall')==='1'||release()?.version!==device.version)await update();}return;}try{const response=await request('settings.read');validate(response.settings);saved=clone(response.settings);draft=clone(saved);device.settingsRevision=response.revision;if(device.capabilities.diagnostics)device.diagnostics=await request('diagnostics.read');if(device.capabilities.field)await request('field.subscribe',{hz:5});}catch(e){toast(e.message);}render();if(!afterUpdate&&new URLSearchParams(location.search).get('update')==='1'){await loadCatalog();if(new URLSearchParams(location.search).get('reinstall')==='1'||release()?.version!==device.version)await update();}}
 function validate(settings){if(!settings||typeof settings!=='object'||Array.isArray(settings))throw Error('Settings could not be read.');for(const [key,[lo,hi]]of Object.entries(keys)){if(key==='brightness'&&!device?.capabilities?.display)continue;if(key==='smoothing'&&device?.model!=='virtual')continue;if(!Number.isInteger(settings[key])||settings[key]<lo||settings[key]>hi)throw Error('Check '+key+'.');}for(const key of toggles){if(key==='displayEnabled'&&!device?.capabilities?.display)continue;if(typeof settings[key]!=='boolean')throw Error('Check '+key+'.');}for(const a of ['X','Y','Z'])if(!['linear','gentle','steep'].includes(settings['curve'+a]))throw Error('Choose a response curve.');if(!['0','90','180','270'].includes(String(settings.rotation)))throw Error('Choose an orientation.');if(settings.near>=settings.far)throw Error('Near distance must be less than far distance.');const ccs=[settings.ccX,settings.ccY,settings.ccZ,...(settings.presenceEnabled?[settings.ccPresence]:[])];if(new Set(ccs).size!==ccs.length)throw Error('Use a different CC for each signal.');if(![15,30].includes(settings.rate)||(device?.model==='virtual'&&settings.rate!==15))throw Error('Choose a supported response rate.');}
 async function save(){try{validate(draft);busy=true;sync();await request('settings.write',{revision:device.settingsRevision,settings:draft});const response=await request('settings.read');validate(response.settings);if(JSON.stringify(Object.entries(response.settings).sort())!==JSON.stringify(Object.entries(draft).sort()))throw Error('Settings readback did not match. Reconnect before saving again.');saved=clone(response.settings);draft=clone(saved);device.settingsRevision=response.revision;toast('Settings saved.');}catch(e){toast(e.message);}finally{busy=false;render();}}
@@ -174,8 +194,46 @@ async function loadCatalog(){try{const response=await fetch('installer/family.js
 async function update(){const r=release(),state=['virtual','bridge','slofo'].includes(device?.model)&&r?BearaminInstall.versionState(device.version,r.version):P.updateState(device,r);if(!state.enabled||!device.capabilities.update)return;if(dirty())return toast('Save or revert your settings first.');modal(state.label+' firmware?',`<p>A brief paws in the performance. Keep your module connected via USB until the update is finished.</p><p>Installing ${html(r.version)}.</p>`,'update-confirm',state.label);}
 function confirmUpdateMessage(){$('save-state').textContent=updateOutcome.message;const message=$('update-progress-message');if(message)message.textContent=updateOutcome.message;}
 function updateBound(target){if(device?.uid!==target.uid||device?.model!==target.model||device?.hardware!==target.hardware)throw Error('Update connection lost. Reconnect to check the device.');}
-async function install(){const target=clone(device),r=release();let committed=false;$('modal').close();busy=true;
-  if(target.capabilities.update==='sysex')updateOutcome={phase:'transferring',target,expected:r,originalInput:input,originalOutput:output,disconnected:false,committed:false,message:'Sending firmware. Keep your module connected via USB.'};
+// Lite ABI1 explicitly accepts one exact duplicate of the immediately preceding
+// 256-byte chunk. Retry only a missing acknowledgement, never a rejected chunk,
+// another device, an unknown operation, or the irreversible finish command.
+function liteUpdateConnection(target){updateBound(target);if(input!==updateOutcome.originalInput||output!==updateOutcome.originalOutput||input?.state==='disconnected'||output?.state==='disconnected')throw Error('Update connection lost. Reconnect to check the device.');}
+function liteStage(stage,message){updateOutcome.stage=stage;updateOutcome.message=message;confirmUpdateMessage();}
+// Old and current Lite USB MIDI updaters require a responsive, safely
+// writable carrier DAC before opening the inactive firmware slot. An
+// unassembled Matrix cannot satisfy that device-side guard.
+async function liteDacPreflight(target){
+  liteUpdateConnection(target);
+  liteStage('preflight','Checking the connected Bearamin Lite carrier before opening the update slot.');
+  const guidance='Use the assembled Bearamin Lite with Eurorack power disconnected and a USB data cable, or follow USB recovery for a standalone Matrix.';
+  let status;
+  try{status=await request('diagnostics.read',{},8000);liteUpdateConnection(target);}
+  catch(error){throw Error(`Could not confirm the carrier DAC readiness. ${guidance} ${error.message}`);}
+  if(status?.dacReady!==true){
+    const reason=status?.dacReady===false?'The carrier DACs are not ready; a standalone Matrix needs the assembled carrier for USB MIDI updates.':'The module did not provide an unambiguous DAC-ready status.';
+    throw Error(`${reason} ${guidance}`);
+  }
+}
+
+async function liteChunk(target,offset,sequence,bytes){
+  const payload=P.liteChunkPayload(target,offset,sequence,bytes);
+  for(let attempt=0;attempt<3;attempt++){
+    liteUpdateConnection(target);
+    try{
+      const ack=await request('update.chunk',payload,6000);
+      liteUpdateConnection(target);
+      if(ack?.offset!==offset+bytes.length||ack?.sequence!==sequence)throw Error('The module acknowledged a different firmware offset or chunk.');
+      return;
+    }catch(error){
+      if(error.code!=='MIDI_REPLY_TIMEOUT'||attempt===2)throw error;
+      liteUpdateConnection(target);
+      liteStage('chunk',`Waiting for chunk ${sequence+1}; retrying the same bytes (${attempt+1}/2), ${updateOutcome.bytesAcked} bytes confirmed.`);
+      await updateDelay(100);
+    }
+  }
+}
+async function install(){const target=clone(device),r=release();let committed=false,liteBeginSent=false,liteFinishSent=false,slofoFinishSent=false;$('modal').close();busy=true;
+  if(target.capabilities.update==='sysex')updateOutcome={phase:'transferring',target,expected:r,originalInput:input,originalOutput:output,disconnected:false,committed:false,bytesAcked:0,message:'Sending firmware. Keep your module connected via USB.'};
   watchMidiState();
   render();try{
     const url=new URL(r.url,location.href);if(url.origin!==location.origin||!(url.pathname.startsWith(new URL('firmware/',location.href).pathname)||BearaminInstall.midiReady(target,r)&&url.pathname===new URL(BearaminInstall.midiModels[target.model].url,location.href).pathname))throw Error('The firmware release address is invalid.');
@@ -185,14 +243,64 @@ async function install(){const target=clone(device),r=release();let committed=fa
       await request('update.bootsel',{build:r.build,sha256:r.sha256});const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));const link=document.createElement('a');link.href=url;link.download='Bearamin-Virtual.uf2';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
       await disconnect();modal('Finish your update','<ol class="steps"><li>Open the RPI-RP2 drive that appears on your computer.</li><li>Copy Bearamin-Virtual.uf2 from your downloads onto that drive.</li><li>Wait for your Bearamin to restart, then choose Connect.</li></ol>');
     }else if(target.capabilities.update==='sysex'){
-      if(!BearaminInstall.midiReady(target,r))throw Error('We couldn’t start the MIDI update. Follow the MIDI connection help and try again.');const begin=await request('update.begin',{release:r},15000),chunkSize=256;if(begin.chunkSize!==256)throw Error('The update size was not confirmed.');for(let offset=0,sequence=0;offset<bytes.length;offset+=chunkSize,sequence++){if(device?.uid!==target.uid||device?.model!==target.model||device?.hardware!==target.hardware)throw Error('Update connection lost. Reconnect to check the device.');await request('update.chunk',{sequence,offset,bytes:Array.from(bytes.slice(offset,offset+chunkSize))},6000);updateOutcome.message=`Sending firmware… ${Math.floor(Math.min(bytes.length,offset+chunkSize)/bytes.length*100)}%`;confirmUpdateMessage();}
-      updateBound(target);const finished=await request('update.finish',{sha256:r.sha256},15000);if(finished?.ok!==true)throw Error('The module did not confirm its firmware staging commit. Start the update again.');committed=true;updateOutcome.committed=true;
+      if(!BearaminInstall.midiReady(target,r))throw Error('We couldn’t start the MIDI update. Follow the MIDI connection help and try again.');
+      const lite=target.model==='lite';
+      if(lite){liteUpdateConnection(target);updateOutcome.bytesAcked=0;await liteDacPreflight(target);liteUpdateConnection(target);liteStage('begin','Preparing the inactive firmware slot. Keep your module connected via USB.');liteBeginSent=true;}
+      const begin=await request('update.begin',{release:r},15000),chunkSize=256;
+      if(begin?.chunkSize!==256||((lite||target.model==='slofo')&&begin.offset!==0))throw Error('The update size or initial offset was not confirmed.');
+      for(let offset=0,sequence=0;offset<bytes.length;offset+=chunkSize,sequence++){
+        updateBound(target);
+        if(lite){liteStage('chunk',`Sending firmware… ${Math.floor(offset/bytes.length*100)}% (chunk ${sequence+1}/${Math.ceil(bytes.length/chunkSize)})`);await liteChunk(target,offset,sequence,bytes.slice(offset,offset+chunkSize));updateOutcome.bytesAcked=Math.min(bytes.length,offset+chunkSize);}
+        else {const ack=await request('update.chunk',{sequence,offset,bytes:Array.from(bytes.slice(offset,offset+chunkSize))},6000);
+          const next=Math.min(bytes.length,offset+chunkSize);
+          if(target.model==='slofo'&&ack?.offset!==next)throw Error('The next firmware offset was not confirmed.');
+          updateOutcome.bytesAcked=next;
+        }
+        updateOutcome.message=`Sending firmware… ${Math.floor(Math.min(bytes.length,offset+chunkSize)/bytes.length*100)}%`;confirmUpdateMessage();
+      }
+      updateBound(target);
+      if(lite){liteUpdateConnection(target);liteStage('finish','All bytes acknowledged. Verifying and committing the inactive firmware slot.');liteFinishSent=true;}
+      if(target.model==='slofo'){slofoFinishSent=true;updateOutcome.message='All bytes acknowledged. Verifying firmware and waiting for restart.';confirmUpdateMessage();}
+      let finished;
+      try{finished=await request('update.finish',{sha256:r.sha256},15000);}catch(error){
+        // A lost finish acknowledgement is not proof of failure: the device may
+        // already have committed. Do not send abort, begin, or finish again.
+        const lost=['MIDI_REPLY_TIMEOUT','MIDI_DISCONNECTED'].includes(error.code);
+        if(!lost||(!lite&&target.model!=='slofo')||updateOutcome.bytesAcked!==bytes.length)throw error;
+        if(lite&&identicalReinstall(target,r))throw error;
+        updateOutcome.phase='restarting';updateOutcome.message='Firmware sent. Waiting for your module to restart and report its installed firmware.';
+        await disconnect();const found=await confirmMidiUpdate(target,r,{requireObservedRestart:true});await attach(found,{afterUpdate:true});
+        if(identicalReinstall(target,r)){
+          // Legacy SloFO does not report a commit digest. After a lost finish ACK
+          // same-version identity and USB restart prove health, not the flash commit.
+          updateOutcome.phase='restarted';updateOutcome.message=`${names[device.model]} restarted normally on ${device.version}. All firmware bytes were received; the final reinstall confirmation was not returned. No recovery is needed while the module is responding normally.`;
+        }else{updateOutcome.phase='verified';updateOutcome.message=`Update verified. ${names[device.model]} is running ${device.version}.`;}
+        toast(updateOutcome.message);return;
+      }
+      if(finished?.ok!==true)throw Error('The module did not confirm its firmware staging commit. Do not retry until the installed firmware has been checked.');
+      committed=true;updateOutcome.committed=true;
       updateOutcome.phase='restarting';updateOutcome.message=`Firmware sent. Waiting for ${names[target.model]} to restart and report ${r.version}.`;
       await disconnect();
       const found=await confirmMidiUpdate(target,r);await attach(found,{afterUpdate:true});
       updateOutcome.phase='verified';updateOutcome.message=`Update verified. ${names[target.model]} is running ${r.version}.`;toast(updateOutcome.message);
     }else throw Error('This update method is not supported.');
-  }catch(e){if(!committed&&device?.uid===target.uid)await request('update.abort',{},3000).catch(()=>{});if(updateOutcome){updateOutcome.phase='failed';updateOutcome.message=e.message;}toast(e.message);}finally{busy=false;render();}}
+  }catch(e){
+    let message=e.message;
+    if(target.model==='lite'&&target.capabilities.update==='sysex'){
+      const stage=updateOutcome?.stage||'download',ack=updateOutcome?.bytesAcked||0;
+      message=`${stage==='preflight'?'Carrier safety preflight':stage==='begin'?'Preparing the update':stage==='chunk'?`Transfer at ${ack.toLocaleString()} of ${r.size.toLocaleString()} bytes confirmed`:stage==='finish'?'Final firmware verification':'Firmware download'}: ${e.message}`;
+      if(liteFinishSent&&!committed)message+=' The commit could be complete; reconnect to check the installed version before retrying.';
+      else if(liteBeginSent&&!committed){
+        try{liteUpdateConnection(target);const abort=await request('update.abort',{},3000);if(abort?.ok!==true)throw Error('Abort was not confirmed.');
+          // update.begin clears preview leases on Lite. Restore only after an
+          // acknowledged abort; a missing abort response does not prove safety.
+          if(target.capabilities.field)await request('field.subscribe',{hz:5},3000).catch(()=>{});
+          message+=' Transfer cancelled safely.';
+        }catch{message+=' Transfer cancellation was not confirmed; reconnect to check the module.';}
+      }
+    }else if(!committed&&!slofoFinishSent&&device?.uid===target.uid)await request('update.abort',{},3000).catch(()=>{});
+    if(updateOutcome){updateOutcome.phase='failed';updateOutcome.message=message;}toast(message);
+  }finally{busy=false;render();}}
 const actions={connect,reconnect:async()=>{await disconnect();await connect();},check:loadCatalog,update,'update-confirm':install,'disconnect-confirm':()=>{$('modal').close();disconnect();},
   refresh:async()=>{try{device.diagnostics=await request('diagnostics.read');render();}catch(e){toast(e.message);}},
   'reset-bonds':()=>modal('Reset Bluetooth pairings?','<p>This forgets every paired device and ends your current Field Guide session. Your Bearamin will accept new pairings for two minutes right away.</p><p>Your saved musical settings stay unchanged.</p>','reset-confirm','Reset pairings'),

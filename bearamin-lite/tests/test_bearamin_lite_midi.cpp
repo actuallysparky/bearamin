@@ -1,9 +1,37 @@
 #include "../firmware/BearaminLiteMidi/lite_contract.h"
+#include "../firmware/BearaminLiteMidi/lite_preview.h"
 #include <cassert>
+#include <vector>
 #include <string>
 #include <iostream>
 #include "../firmware/BearaminLiteMidi/lite_settings_json.h"
-int main(){
+struct Endpoint:lite::PerformanceState {size_t length=0,offset=0;bool replyIsPreview=true;};
+void testPreview(){
+  lite::PreviewLease lease;assert(!lease.active(0));
+  for(double hz:{5.,15.}){
+    lease.subscribe(hz,1000);unsigned frames=0;
+    for(uint32_t seq=1;seq<=120;++seq){uint32_t now=1000+seq*66;assert(lease.due(now,seq,true));lease.mark(seq);++frames;assert(!lease.due(now+1,seq,true));}
+    assert(frames==120);lease.subscribe(5,9000);assert(!lease.due(9001,120,true));assert(lease.due(9001,121,true));assert(!lease.due(9001,121,false));assert(!lease.active(309000));
+  }
+  assert(!lease.supported(7.5)&&!lease.supported(30));
+  lease.subscribe(15,UINT32_MAX-100);assert(lease.active(100));lease.subscribe(0,100);assert(!lease.active(101));
+  // Both USB and BLE use the real pump with their packet budgets and slicing.
+  // FIFO refusal must preserve events; a started SysEx cannot be interrupted.
+  for(int mtu:{0,23,247}){
+    Endpoint e;e.ready=true;e.length=350;std::vector<int> order;int capacity=0;
+    auto part=[&](){if(!capacity)return false;--capacity;order.push_back(0xf0);size_t n=std::min<size_t>(3,e.length-e.offset);if(mtu){uint8_t wire[350]={},packet[244];auto slice=lite::bleSlice(wire,e.length-e.offset,mtu,0,packet,sizeof(packet));n=slice.consumed;}e.offset+=n;if(e.offset==e.length)e.length=e.offset=0;return true;};
+    auto event=[&](lite::Event v){if(!capacity)return false;--capacity;order.push_back(v.status);return true;};
+    lite::Settings config;auto pump=[&](bool due){lite::transmit(e,config,due,mtu?4:16,part,event);};
+    e.push({0x80,60,0});pump(true);assert(e.events.size()==1&&e.offset==0);
+    capacity=1;pump(true);assert(order.back()==0x80&&e.events.size()==0&&e.offset==0);
+    capacity=4;pump(true);assert(e.offset>0);size_t started=order.size();e.push({0x90,60,100});
+    while(e.length){capacity=100;pump(false);}
+    for(size_t i=started;i+1<order.size();++i)assert(order[i]==0xf0);
+    assert(order.back()==0x90); // finishes SysEx before note, including BLE MTU 247
+    e.length=350;e.offset=0;e.axes[0]=99;capacity=100;auto count=order.size();pump(false);assert(order.size()==count&&e.offset==0);capacity=2;pump(true);assert(order[count]==0xb0&&e.offset>0);
+  }
+}
+int main(){testPreview();
   JsonDocument settings;lite::Settings s;lite::writeSettings(settings.to<JsonObject>(),s);lite::Settings decoded;assert(lite::readSettings(settings.as<JsonObjectConst>(),decoded));assert(settings.size()==27);assert(decoded.channel==1&&decoded.rotation==180&&decoded.brightness==50);settings["channel"]=7;settings["curveX"]="steep";settings["rotation"]="90";assert(lite::readSettings(settings.as<JsonObjectConst>(),decoded)&&decoded.channel==7&&decoded.curveX==2&&decoded.rotation==90);settings["channel"]="1";assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["channel"]=1;settings["mirror"]=1;assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["mirror"]=false;settings["rotation"]="90oops";assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["rotation"]=90;settings["extra"]=true;assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));
 assert(lite::valid(s));assert(lite::brightnessRaw(50)==16&&lite::brightnessRaw(100)==32&&lite::brightnessRaw(0)==0);
   for(int ch=1;ch<=16;++ch){s.channel=ch;assert(lite::valid(s));}s.channel=17;assert(!lite::valid(s));s=lite::Settings();s.ccY=s.ccX;assert(!lite::valid(s));s=lite::Settings();s.near=s.far;assert(!lite::valid(s));
@@ -14,6 +42,23 @@ assert(lite::valid(s));assert(lite::brightnessRaw(50)==16&&lite::brightnessRaw(1
   for(uint16_t mtu:{uint16_t(23),uint16_t(247)}){std::string text(4096,'b');size_t length=lite::encode(text.data(),text.size(),wire,sizeof(wire)),offset=0;decoder.reset();bool complete=false;while(offset<length){uint8_t packet[244];auto chunk=lite::bleSlice(wire+offset,length-offset,mtu,8191,packet,sizeof(packet));assert(chunk.consumed&&chunk.length<=size_t(mtu-3));for(size_t i=2;i<chunk.length;++i){uint8_t v=packet[i];if((v&128)&&v!=0xf0&&v!=0xf7)continue;complete|=decoder.feed(v,500);}offset+=chunk.consumed;}assert(complete&&std::string(decoder.json)==text);}
   assert(lite::encode("a",4097,wire,sizeof(wire))==0);decoder.feed(0xf0,0);decoder.expire(1001);assert(decoder.rejected);assert(!decoder.feed(0xf7,1002));
   const char*text="{\"op\":\"identity\",\"request\":1,\"data\":{\"protocol\":1}}";size_t len=lite::encode(text,strlen(text),wire,sizeof(wire));bool complete=false;for(size_t i=0;i<len;++i)complete|=decoder.feed(wire[i],2000);assert(complete&&std::string(decoder.json)==text);
+  // USB packets may be spread over loops. A previous loop's captured time
+  // precedes the decoder start; it must not appear as a huge elapsed interval.
+  {
+    lite::Decoder split;std::string message(420,'x');
+    size_t n=lite::encode(message.data(),message.size(),wire,sizeof(wire));bool done=false;
+    for(size_t i=0;i<n;++i){
+      uint32_t t=10000+uint32_t(i/144)*3;
+      done|=split.feed(wire[i],t);
+      if(i==143)split.expire(t-1);
+    }
+    assert(done&&std::string(split.json)==message&&split.rejected==0);
+  }
+  {
+    lite::Decoder wrap;assert(!wrap.feed(0xf0,UINT32_MAX-4));
+    wrap.expire(UINT32_MAX-5);assert(wrap.rejected==0);
+    wrap.expire(996);assert(wrap.rejected==1);
+  }
   decoder.feed(0xf0,3000);decoder.feed(0x7d,3000);decoder.feed(0x99,3000);assert(!decoder.feed(0xf7,3000));
   lite::PerformanceState state;state.ready=true;s=lite::Settings();uint16_t norm[]={0,2048,4095};state.sample(s,true,true,true,norm);assert(state.events.size()==2);assert(state.events.front()->status==0xb0&&state.events.front()->a==23&&state.events.front()->b==127);state.events.pop();assert(state.events.front()->status==0x90&&state.events.front()->a==60&&state.events.front()->b==100);state.events.pop();assert(state.axes[0]==0&&state.axes[1]==64&&state.axes[2]==127);
   state.sample(s,true,true,true,norm);assert(!state.events.size());state.sample(s,false,true,true,norm);assert(state.events.size()==2&&state.axes[2]==0);state.events.pop();assert(state.events.front()->status==0x80);state.events.clear();state.sample(s,true,true,true,norm);state.events.clear();s.channel=9;s.note=62;state.sample(s,true,true,true,norm);assert(state.events.size()==4);assert(state.events.front()->status==0x80&&state.events.front()->a==60);state.events.pop();assert(state.events.front()->status==0xb0&&state.events.front()->b==0);state.events.pop();assert(state.events.front()->status==0xb8);state.events.pop();assert(state.events.front()->status==0x98&&state.events.front()->a==62);

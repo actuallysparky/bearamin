@@ -29,6 +29,7 @@
     // version is the release identity. New SloFo/Lite routes report the build.
     const expectedBuild=target.model==='virtual'?0:release.build;
     if(actual.build!==expectedBuild)throw Error('Your module returned with an unexpected firmware build. The update has not been confirmed.');
+    if(target.model==='lite'&&actual.digest!==release.imageSha256)throw Error('The installed firmware digest does not match the release.');
     return true;
   }
   function midiReady(device,release){

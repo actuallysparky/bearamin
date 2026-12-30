@@ -8,6 +8,10 @@ const descriptions={
  bridge:{name:'T-Dongle Wireless MIDI',file:'T-Dongle-MIDI.bin',note:'For the LilyGO T-Dongle S3. Installation replaces internal pairing and staging data; configuration on the SD card is retained.',steps:['Use desktop Chrome or Edge. Disconnect the bridge from your DAW and wireless MIDI peer.','Enter USB download mode using the T-Dongle’s BOOT button while connecting USB.','Choose Install, select the T-Dongle USB port, and keep it connected until installation finishes.','Restart the bridge, then reconnect your wireless MIDI peer and DAW.'],finish:'Your little forest accomplice is ready for USB and wireless MIDI.'}
 };
 function clean(){if(firmwareBlobUrl)URL.revokeObjectURL(firmwareBlobUrl);if(manifestBlobUrl)URL.revokeObjectURL(manifestBlobUrl);firmwareBlobUrl=manifestBlobUrl=null;installElement('usb-install').hidden=true;installElement('firmware-download').hidden=true;installElement('firmware-download').textContent='Download firmware ↓';installElement('install-confirm').checked=false;installElement('install-confirm').disabled=true;installElement('install-button').disabled=true;}
+function guideLink(model,device,extra=''){
+ const uid=device?.uid;
+ return 'guide.html?connect=1&model='+encodeURIComponent(model)+(uid?'&uid='+encodeURIComponent(uid):'')+extra;
+}
 async function prepareInstall(model,device,reinstall=false){
  currentSelection={model,device};installElement('play-guide').textContent='Let’s play ↗';installElement("ready").hidden=true;
  const token=++selection;clean();const d=descriptions[model];if(!d)return;
@@ -18,18 +22,18 @@ async function prepareInstall(model,device,reinstall=false){
  installElement('hardware-note').textContent=(device?.bootstrap?'':'')+d.note;installElement('finish-note').textContent=d.finish;installElement('confirm-text').textContent='I’m installing this on '+d.name+' and understand the installation steps above.';
  try{
   const response=await fetch(model==='lite'?'installer/release.json':'installer/family.json',{cache:'no-store'});if(!response.ok)throw Error('No firmware build is available.');
-  const data=await response.json(),release=model==='lite'?I.validate(data):I.validateFamily(data.products?.[model],model);
+  const data=await response.json();if(token!==selection)return;const release=model==='lite'?I.validate(data):I.validateFamily(data.products?.[model],model);
   if(release.midi)I.validateMidi(release.midi,model);
   if(model==='slofo'&&!release.midi)installElement('finish-note').textContent='SloFo is controlled by its encoder. This build uses the USB drive route for firmware updates.';
   if(device&&!device.bootstrap&&device.version===release.version&&(model!=='lite'||P.updateState(device,release).label==='Re-install'&&P.updateState(device,release).enabled)&&!reinstall){
     if(token!==selection)return;
-    installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent=d.name+' is ready.';installElement('ready-status').textContent=model==='bridge'?'Your MIDI bridge is up to date. Let’s get playing.':'You’re up to date. Shape your sound in Field Guide.';installElement('play-guide').href='index.html?connect=1&model='+model;return;
+    installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent=d.name+' is ready.';installElement('ready-status').textContent=model==='bridge'?'Your MIDI bridge is up to date. Let’s get playing.':'You’re up to date. Shape your sound in Field Guide.';installElement('play-guide').href=guideLink(model,device);return;
   }
   if(!reinstall&&I.usbMidiReconnect(device,release.midi)){
     installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent='USB is the update trail.';installElement('ready-status').textContent='Firmware updates use USB MIDI. Connect a data USB cable and choose Connect again. Bluetooth MIDI stays available for settings.';installElement('play-guide').textContent='Connect again ↗';installElement('play-guide').href='install.html?connect=1';return;
   }
   if(I.midiReady(device,release.midi)&&!reinstall&&I.versionState(device.version,release.version).enabled){
-    installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent='An update is ready.';installElement('ready-status').textContent='A few fresh tracks for your bear. Update over MIDI, then get back to the racket.';installElement('play-guide').textContent='Update ↗';installElement('play-guide').href='index.html?connect=1&model='+model+'&update=1';window.scrollTo?.({top:0});return;
+    installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent='An update is ready.';installElement('ready-status').textContent='A few fresh tracks for your bear. Update over MIDI, then get back to the racket.';installElement('play-guide').textContent='Update ↗';installElement('play-guide').href=guideLink(model,device,'&update=1');window.scrollTo?.({top:0});return;
   }
   const binary=await fetch(release.url,{cache:'no-store'});if(!binary.ok)throw Error('Could not download firmware. Reload and try again.');
   const bytes=await binary.arrayBuffer();await (model==='lite'?I.verify(bytes,release):I.verifyFamily(bytes,release,model));if(token!==selection)return;
@@ -59,7 +63,7 @@ async function identify(){
   const unique=new Map();for(const d of found){const prior=unique.get(d.uid);if(!prior||/usb/i.test(d.transport||''))unique.set(d.uid,d);}const devices=[...unique.values()];
   if(!devices.length)throw Error('No bear answered yet. Check your USB data cable or Bluetooth MIDI connection. The MIDI connection help has the next steps.');
   status.textContent=devices.length===1?'Found '+descriptions[devices[0].model].name+'.':'Choose the device you want to install.';
-  if(devices.length===1)await prepareInstall(devices[0].model,devices[0]);else for(const d of devices){const b=document.createElement('button');b.className='button subtle';b.textContent=descriptions[d.model].name+' · '+d.version;b.onclick=()=>prepareInstall(d.model,d);installElement('device-choices').append(b);}
+  if(devices.length===1)await prepareInstall(devices[0].model,devices[0]);else for(const d of devices){const b=document.createElement('button');b.className='button subtle';b.textContent=descriptions[d.model].name+' · '+d.version;b.onclick=()=>{status.textContent='Selected '+descriptions[d.model].name+'.';prepareInstall(d.model,d);};installElement('device-choices').append(b);}
  }catch(e){status.textContent=e.name==='NotAllowedError'?'Allow MIDI access to find your Bearamin.':e.message;}finally{if(midiAccess){for(const p of midiAccess.inputs.values()){p.onmidimessage=null;await p.close();}for(const p of midiAccess.outputs.values())await p.close();}installElement('identify').disabled=false;}
 }
 installElement('identify').addEventListener('click',identify);
@@ -69,6 +73,6 @@ installElement('choose-slofo').addEventListener('click',()=>prepareInstall('slof
 installElement('install-confirm').addEventListener('change',e=>{installElement('install-button').disabled=!e.target.checked;});
 window.addEventListener('pagehide',clean);
 
-installElement("show-reinstall").addEventListener("click",()=>{if(currentSelection?.device?.capabilities?.update==='sysex'){location.href='index.html?connect=1&model='+currentSelection.model+'&update=1&reinstall=1';}else if(currentSelection)prepareInstall(currentSelection.model,currentSelection.device,true);});
+installElement("show-reinstall").addEventListener("click",()=>{if(currentSelection?.device?.capabilities?.update==='sysex'){location.href=guideLink(currentSelection.model,currentSelection.device,'&update=1&reinstall=1');}else if(currentSelection)prepareInstall(currentSelection.model,currentSelection.device,true);});
 
 if(typeof location!=="undefined"){const q=new URLSearchParams(location.search);if(q.get("model")==="slofo")prepareInstall("slofo");else if(["lite","virtual"].includes(q.get("model")))prepareInstall(q.get("model"));else if(q.get("connect")==="1")identify();}

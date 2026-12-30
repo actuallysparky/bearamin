@@ -31,6 +31,12 @@
   function validIdentity(v) {
     return v&&v.protocol===1&&(v.model!=='slofo'||v.hardware==='waveshare-rp2350-matrix')&&['lite','virtual','slofo'].includes(v.model)&&typeof v.uid==='string'&&v.uid.length>0&&v.uid.length<=96&&typeof v.hardware==='string'&&typeof v.version==='string'&&Number.isSafeInteger(v.build)&&v.build>=0&&v.capabilities&&typeof v.capabilities==='object';
   }
-  root.BearaminProtocol={encode,decode,updateState,validIdentity};
+  function liteChunkPayload(target,offset,sequence,bytes){
+    if(target?.model==='lite'&&target.capabilities?.updateChunkCodec==='base64'){
+      return {offset,sequence,bytesB64:btoa(String.fromCharCode(...bytes))};
+    }
+    return {offset,sequence,bytes:Array.from(bytes)};
+  }
+  root.BearaminProtocol={encode,decode,updateState,validIdentity,liteChunkPayload};
   if(typeof module!=='undefined')module.exports=root.BearaminProtocol;
 })(typeof window!=='undefined'?window:globalThis);
