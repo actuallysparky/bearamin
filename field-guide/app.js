@@ -232,7 +232,7 @@ async function liteChunk(target,offset,sequence,bytes){
     }
   }
 }
-async function install(){const target=clone(device),r=release();let committed=false,liteBeginSent=false,liteFinishSent=false,slofoFinishSent=false;$('modal').close();busy=true;
+async function install(){const target=clone(device),r=release();let committed=false,liteBeginSent=false,liteFinishSent=false,finishSent=false;$('modal').close();busy=true;
   if(target.capabilities.update==='sysex')updateOutcome={phase:'transferring',target,expected:r,originalInput:input,originalOutput:output,disconnected:false,committed:false,bytesAcked:0,message:'Sending firmware. Keep your module connected via USB.'};
   watchMidiState();
   render();try{
@@ -247,31 +247,31 @@ async function install(){const target=clone(device),r=release();let committed=fa
       const lite=target.model==='lite';
       if(lite){liteUpdateConnection(target);updateOutcome.bytesAcked=0;await liteDacPreflight(target);liteUpdateConnection(target);liteStage('begin','Preparing the inactive firmware slot. Keep your module connected via USB.');liteBeginSent=true;}
       const begin=await request('update.begin',{release:r},15000),chunkSize=256;
-      if(begin?.chunkSize!==256||((lite||target.model==='slofo')&&begin.offset!==0))throw Error('The update size or initial offset was not confirmed.');
+      if(begin?.chunkSize!==256||begin.offset!==0)throw Error('The update size or initial offset was not confirmed.');
       for(let offset=0,sequence=0;offset<bytes.length;offset+=chunkSize,sequence++){
         updateBound(target);
         if(lite){liteStage('chunk',`Sending firmware… ${Math.floor(offset/bytes.length*100)}% (chunk ${sequence+1}/${Math.ceil(bytes.length/chunkSize)})`);await liteChunk(target,offset,sequence,bytes.slice(offset,offset+chunkSize));updateOutcome.bytesAcked=Math.min(bytes.length,offset+chunkSize);}
         else {const ack=await request('update.chunk',{sequence,offset,bytes:Array.from(bytes.slice(offset,offset+chunkSize))},6000);
           const next=Math.min(bytes.length,offset+chunkSize);
-          if(target.model==='slofo'&&ack?.offset!==next)throw Error('The next firmware offset was not confirmed.');
+          if(ack?.offset!==next)throw Error('The next firmware offset was not confirmed.');
           updateOutcome.bytesAcked=next;
         }
         updateOutcome.message=`Sending firmware… ${Math.floor(Math.min(bytes.length,offset+chunkSize)/bytes.length*100)}%`;confirmUpdateMessage();
       }
       updateBound(target);
       if(lite){liteUpdateConnection(target);liteStage('finish','All bytes acknowledged. Verifying and committing the inactive firmware slot.');liteFinishSent=true;}
-      if(target.model==='slofo'){slofoFinishSent=true;updateOutcome.message='All bytes acknowledged. Verifying firmware and waiting for restart.';confirmUpdateMessage();}
+      finishSent=true;if(!lite){updateOutcome.message='All bytes acknowledged. Verifying firmware and waiting for restart.';confirmUpdateMessage();}
       let finished;
       try{finished=await request('update.finish',{sha256:r.sha256},15000);}catch(error){
         // A lost finish acknowledgement is not proof of failure: the device may
         // already have committed. Do not send abort, begin, or finish again.
         const lost=['MIDI_REPLY_TIMEOUT','MIDI_DISCONNECTED'].includes(error.code);
-        if(!lost||(!lite&&target.model!=='slofo')||updateOutcome.bytesAcked!==bytes.length)throw error;
+        if(!lost||!['lite','virtual','slofo'].includes(target.model)||updateOutcome.bytesAcked!==bytes.length)throw error;
         if(lite&&identicalReinstall(target,r))throw error;
         updateOutcome.phase='restarting';updateOutcome.message='Firmware sent. Waiting for your module to restart and report its installed firmware.';
         await disconnect();const found=await confirmMidiUpdate(target,r,{requireObservedRestart:true});await attach(found,{afterUpdate:true});
         if(identicalReinstall(target,r)){
-          // Legacy SloFO does not report a commit digest. After a lost finish ACK
+          // Legacy SloFO and Virtual do not report a commit digest. After a lost finish ACK
           // same-version identity and USB restart prove health, not the flash commit.
           updateOutcome.phase='restarted';updateOutcome.message=`${names[device.model]} restarted normally on ${device.version}. All firmware bytes were received; the final reinstall confirmation was not returned. No recovery is needed while the module is responding normally.`;
         }else{updateOutcome.phase='verified';updateOutcome.message=`Update verified. ${names[device.model]} is running ${device.version}.`;}
@@ -298,7 +298,7 @@ async function install(){const target=clone(device),r=release();let committed=fa
           message+=' Transfer cancelled safely.';
         }catch{message+=' Transfer cancellation was not confirmed; reconnect to check the module.';}
       }
-    }else if(!committed&&!slofoFinishSent&&device?.uid===target.uid)await request('update.abort',{},3000).catch(()=>{});
+    }else if(!committed&&!finishSent&&device?.uid===target.uid)await request('update.abort',{},3000).catch(()=>{});
     if(updateOutcome){updateOutcome.phase='failed';updateOutcome.message=message;}toast(message);
   }finally{busy=false;render();}}
 const actions={connect,reconnect:async()=>{await disconnect();await connect();},check:loadCatalog,update,'update-confirm':install,'disconnect-confirm':()=>{$('modal').close();disconnect();},
