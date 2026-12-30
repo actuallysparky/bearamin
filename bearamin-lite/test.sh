@@ -8,3 +8,8 @@ mkdir -p "$ROOT/_local/tests"
 "$ROOT/_local/tests/firmware"
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror "$ROOT/tests/test_bearcv_dac_boot_policy.cpp" -o "$ROOT/_local/tests/dac"
 "$ROOT/_local/tests/dac"
+
+for test in update update_wire commission; do
+  "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$ROOT/third_party/ArduinoJson/src" "$ROOT/tests/test_lite_${test}.cpp" -o "$ROOT/_local/tests/lite_${test}"
+  "$ROOT/_local/tests/lite_${test}"
+done

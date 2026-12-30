@@ -6,6 +6,14 @@ on:
         type: choice
         options: [lite, virtual, full]
         required: true
+      lite_version:
+        description: 'Lite only: unique four-part MIDI-compatible version (each component 0–127)'
+        type: string
+        required: false
+      lite_build_id:
+        description: 'Lite only: unique numeric build identity'
+        type: string
+        required: false
 permissions:
   contents: write
   pages: write
@@ -29,9 +37,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT: ${{ inputs.product }}
+          LITE_VERSION: ${{ inputs.lite_version }}
+          LITE_BUILD_ID: ${{ inputs.lite_build_id }}
         run: |
           mkdir -p _release
           if [ "$PRODUCT" = lite ]; then
+            python3 -c 'import os,re; v=os.environ.get("LITE_VERSION",""); b=os.environ.get("LITE_BUILD_ID",""); assert re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}",v) and all(int(x)<=127 for x in v.split(".")) and b.isdecimal() and 0<int(b)<=4294967295, "Supply unique Lite version and numeric build identity"'
             ./bearamin-lite/setup.sh
             ./bearamin-lite/test.sh
             ./bearamin-lite/build.sh

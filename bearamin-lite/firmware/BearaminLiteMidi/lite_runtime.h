@@ -1,7 +1,13 @@
 #pragma once
+#include "lite_preview.h"
+#include "lite_update_esp.h"
+#include "lite_update_wire.h"
+#include "lite_commission_esp.h"
 namespace lite_runtime {
 using lite::Settings;
 USBMIDI midi("Bearamin Lite");
+lite_update::Session<LiteOtaBackend> midiUpdater;
+bool otaPendingVerification=false;uint32_t otaBootAt=0;
 Settings config;
 Preferences preferences;
 uint32_t revision=0;
@@ -19,8 +25,10 @@ struct RxChunk{uint32_t epoch;uint16_t n;uint8_t bytes[244];};
 struct Endpoint:lite::PerformanceState {
   lite::Decoder decoder;
   uint8_t reply[lite::kMaxWire]={};size_t length=0,offset=0;
-  uint32_t subscribeUntil=0,lastField=0,epoch=0;
-  void clear(){decoder.reset();length=offset=0;events.clear();noteHeld=presence=panic=false;panicMask=0;subscribeUntil=0;for(auto&v:sent)v=255;}
+  lite::PreviewLease preview;
+  bool replyIsPreview=false;uint32_t previewSequence=0,previewSent=0,previewDropped=0;
+  uint32_t epoch=0;
+  void clear(){decoder.reset();length=offset=0;events.clear();noteHeld=presence=panic=false;panicMask=0;preview={};replyIsPreview=false;for(auto&v:sent)v=255;}
 };
 Endpoint usb,ble;
 using lite::writeSettings;using lite::readSettings;
@@ -43,15 +51,16 @@ void error(JsonDocument&doc,const char*text){doc["op"]="error";doc["error"]=text
 void queueReply(Endpoint&e,JsonDocument&doc){
   static char json[lite::kMaxJson+1];size_t n=measureJson(doc);
   if(n>lite::kMaxJson){++e.txFailures;return;}
-  serializeJson(doc,json,sizeof(json));e.length=lite::encode(json,n,e.reply,sizeof(e.reply));e.offset=0;
+  serializeJson(doc,json,sizeof(json));e.replyIsPreview=false;e.length=lite::encode(json,n,e.reply,sizeof(e.reply));e.offset=0;
 }
 void releasePerformance(Endpoint&e){e.release();}
 void identify(JsonObject data,bool isBle){
-  data["protocol"]=1;data["model"]="lite";data["hardware"]="bearcv-dual-mcp4728-v1";data["uid"]=uid;data["version"]=LITE_VERSION;data["build"]=LITE_BUILD_ID;data["digest"]=digest;data["transport"]=isBle?"Bluetooth MIDI":"USB MIDI";
-  auto caps=data["capabilities"].to<JsonObject>();caps["settings"]=true;caps["field"]=true;caps["diagnostics"]=true;caps["display"]=true;caps["ble"]=true;caps["update"]=false;
+  data["protocol"]=1;data["model"]="lite";data["hardware"]="bearcv-dual-mcp4728-v1";data["uid"]=uid;data["version"]=LITE_VERSION;data["build"]=LITE_BUILD_ID;data["digest"]=digest;data["updateTarget"]="BEARAMIN-LITE-USB-MIDI-OTA1";data["transport"]=isBle?"Bluetooth MIDI":"USB MIDI";
+  auto caps=data["capabilities"].to<JsonObject>();caps["settings"]=true;caps["field"]=true;caps["fieldRates"].to<JsonArray>().add(15);caps["diagnostics"]=true;caps["display"]=true;caps["ble"]=true;if(isBle)caps["update"]=false;else {caps["update"]="sysex";caps["updateAbi"]=1;caps["updateChunkSize"]=256;}
 }
 void diagnostics(JsonObject data){
-  data["sensor"]=sensorReady&&lastSensorFrameMs&&millis()-lastSensorFrameMs<=kSensorStaleMs?"Ready":"Not receiving";data["sensorHz"]=measuredHz;data["sourceFrames"]=frameCount;data["dacReady"]=dacReady;data["outputFault"]=outputFault;data["uptimeMs"]=millis();data["freeHeap"]=ESP.getFreeHeap();data["minimumHeap"]=ESP.getMinFreeHeap();data["usbQueueOverflows"]=usb.events.overflow;data["bleQueueOverflows"]=ble.events.overflow;data["usbTxRetries"]=usb.txFailures;data["bleTxRetries"]=ble.txFailures;data["resetReason"]=int(esp_reset_reason());data["pairingOpen"]=lite::pairingOpen(millis(),pairStart.load());
+  data["commissioning"]=lite_commission::name(commissioning::sequence.phase);data["commissioningFailure"]=lite_commission::name(commissioning::sequence.failure);data["imuInitialized"]=imuReady;data["imuGravityReads"]=commissioning::gravityReads;data["imuGravitySamples"]=commissioning::gravitySamples;data["imuCTRL2"]=commissioning::gravityCtrl2;data["imuGravityG2"]=commissioning::gravitySquared;
+  data["sensor"]=sensorReady&&lastSensorFrameMs&&millis()-lastSensorFrameMs<=kSensorStaleMs?"Ready":"Not receiving";data["sensorHz"]=measuredHz;data["sourceFrames"]=frameCount;data["dacReady"]=dacReady;data["outputFault"]=outputFault;data["uptimeMs"]=millis();data["freeHeap"]=ESP.getFreeHeap();data["minimumHeap"]=ESP.getMinFreeHeap();data["usbQueueOverflows"]=usb.events.overflow;data["bleQueueOverflows"]=ble.events.overflow;data["usbTxRetries"]=usb.txFailures;data["bleTxRetries"]=ble.txFailures;data["usbPreviewHz"]=usb.preview.active(millis())?15:0;data["blePreviewHz"]=ble.preview.active(millis())?15:0;data["usbPreviewSent"]=usb.previewSent;data["blePreviewSent"]=ble.previewSent;data["usbPreviewDropped"]=usb.previewDropped;data["blePreviewDropped"]=ble.previewDropped;data["resetReason"]=int(esp_reset_reason());data["pairingOpen"]=lite::pairingOpen(millis(),pairStart.load());
 }
 void handle(Endpoint&e,bool isBle){
   JsonDocument request;auto parse=deserializeJson(request,e.decoder.json,DeserializationOption::NestingLimit(8));
@@ -59,8 +68,23 @@ void handle(Endpoint&e,bool isBle){
   const char*op=request["op"];if(strlen(op)>40)return;
   if(strcmp(op,"identity")&&(!request["uid"].is<const char*>()||strcmp(request["uid"],uid)))return;
   JsonDocument reply;reply["op"]=op;reply["request"]=request["request"].as<uint32_t>();reply["uid"]=uid;auto data=reply["data"].to<JsonObject>();
-  if(!strcmp(op,"identity")){if(!request["data"]["protocol"].is<int>()||request["data"]["protocol"].as<int>()!=1)error(reply,"Unsupported protocol.");else identify(data,isBle);}
+  if(!strncmp(op,"update.",7)){
+    if(isBle)error(reply,"Firmware updates require USB MIDI.");
+    else if(!strcmp(op,"update.abort")){if(midiUpdater.committed)error(reply,"Update already committed; restarting.");else {midiUpdater.abort();data["ok"]=true;}}
+    else if(!strcmp(op,"update.begin")){
+      lite_update::Claim c{};bool parsed=lite_update::parseBegin(request["data"].as<JsonObjectConst>(),c);
+      if(!parsed||!midiUpdater.valid(c,LITE_VERSION))error(reply,"Unsupported firmware target, version or size.");
+      else {usb.events.clear();ble.events.clear();releasePerformance(usb);releasePerformance(ble);resetAfterMs=0;usb.preview={};ble.preview={};forceSafeOutputs();if(!dacReady||!writeCvCodes(currentCodes))error(reply,"Safe outputs could not be confirmed; use USB hardware recovery.");else if(!midiUpdater.begin(c,LITE_VERSION,millis()))error(reply,"Could not start update.");else {data["offset"]=0;data["chunkSize"]=256;}}
+    }else if(!strcmp(op,"update.chunk")){
+      uint8_t bytes[256];uint32_t offset=0,sequence=0,n=0;bool ok=lite_update::parseChunk(request["data"].as<JsonObjectConst>(),offset,sequence,bytes,n);
+      if(!ok||!midiUpdater.chunk(offset,sequence,bytes,n,millis()))error(reply,"Invalid update chunk; restart the update.");else {data["offset"]=midiUpdater.offset;data["sequence"]=sequence;}
+    }else if(!strcmp(op,"update.finish")){if(!request["data"]["sha256"].is<const char*>()||!midiUpdater.finish(request["data"]["sha256"].as<const char*>(),millis()))error(reply,"Firmware verification failed.");else data["ok"]=true;}
+    else error(reply,"Unsupported update operation.");
+  }
+  else if(midiUpdater.active&&strcmp(op,"identity"))error(reply,"Firmware update in progress.");
+  else if(!strcmp(op,"identity")){if(!request["data"]["protocol"].is<int>()||request["data"]["protocol"].as<int>()!=1)error(reply,"Unsupported protocol.");else identify(data,isBle);}
   else if(!strcmp(op,"settings.read")){writeSettings(data["settings"].to<JsonObject>(),config);data["revision"]=revision;}
+  else if(!strcmp(op,"settings.write")&&commissioning::sequence.active())error(reply,"Complete first-run commissioning before changing settings.");
   else if(!strcmp(op,"settings.write")){
     Settings next;
     if(!request["data"]["revision"].is<uint32_t>()||request["data"]["revision"].as<uint32_t>()!=revision)error(reply,"Settings changed. Reconnect and try again.");
@@ -69,8 +93,8 @@ void handle(Endpoint&e,bool isBle){
     else {releasePerformance(usb);releasePerformance(ble);config=next;++revision;applyConfig();data["revision"]=revision;}
   }else if(!strcmp(op,"diagnostics.read"))diagnostics(data);
   else if(!strcmp(op,"field.subscribe")){
-    if(!request["data"]["hz"].is<int>()||(request["data"]["hz"].as<int>()!=0&&request["data"]["hz"].as<int>()!=5))error(reply,"Choose a supported preview rate.");
-    else {e.subscribeUntil=request["data"]["hz"].as<int>()?millis()+300000:0;data["hz"]=request["data"]["hz"];}
+    if(!request["data"]["hz"].is<double>()||!lite::PreviewLease::supported(request["data"]["hz"].as<double>()))error(reply,"Choose a supported preview rate.");
+    else {e.preview.subscribe(request["data"]["hz"].as<double>(),millis());data["hz"]=e.preview.enabled?15:0;}
   }else if(!strcmp(op,"bluetooth.reset")){data["ok"]=true;resetAfterMs=millis()+300;}
   else error(reply,"This prototype does not support that operation.");
   queueReply(e,reply);
@@ -140,39 +164,31 @@ bool sendReplyPart(Endpoint&e,bool isBle){
   size_t n=std::min<size_t>(3,e.length-e.offset);bool ok;
   if(isBle){uint8_t packet[244];auto slice=lite::bleSlice(e.reply+e.offset,e.length-e.offset,bleMtu.load(),millis()&8191,packet,sizeof(packet));n=slice.consumed;ok=n&&characteristic->notify(packet,slice.length,bleHandle.load());}
   else {bool final=e.offset+n==e.length;midiEventPacket_t packet={uint8_t(final?4+n:4),e.reply[e.offset],uint8_t(n>1?e.reply[e.offset+1]:0),uint8_t(n>2?e.reply[e.offset+2]:0)};ok=midi.writePacket(&packet);}
-  if(ok){e.offset+=n;if(e.offset==e.length)e.length=e.offset=0;}else ++e.txFailures;
+  if(ok){e.offset+=n;if(e.offset==e.length){if(e.replyIsPreview)++e.previewSent;e.replyIsPreview=false;e.length=e.offset=0;}}else ++e.txFailures;
   return ok;
 }
+bool freshPreview(uint32_t now){return sensorReady&&lastSensorFrameMs&&now-lastSensorFrameMs<=kSensorStaleMs;}
 void transmit(Endpoint&e,bool isBle,bool axesDue){
-  if(!e.ready)return;
-  // Complete SysEx before channel messages; never splice a channel event into its payload.
-  for(int i=0;i<(isBle?4:16)&&e.length;++i)if(!sendReplyPart(e,isBle))return;
-  if(e.length)return;
-  if(e.panic){
-    if(!e.panicMask){e.panicMask=1u<<(e.channel-1);e.panicCc[e.channel-1]=e.presenceCc;}
-    for(int ch=0;ch<16;++ch)if(e.panicMask&(1u<<ch)){
-      if(!sendEvent(e,isBle,{uint8_t(0xb0|ch),123,0}))return;
-      if(!sendEvent(e,isBle,{uint8_t(0xb0|ch),e.panicCc[ch],0}))return;
-      e.panicMask&=~(1u<<ch);
-    }e.panic=false;
-  }
-  for(int i=0;i<8&&e.events.front();++i){if(!sendEvent(e,isBle,*e.events.front())){++e.txFailures;return;}e.events.pop();}
-  if(axesDue){const int cc[]={config.ccX,config.ccY,config.ccZ};for(int i=0;i<3;++i)if(e.axes[i]!=e.sent[i]){if(sendEvent(e,isBle,{uint8_t(0xb0|(config.channel-1)),uint8_t(cc[i]),e.axes[i]}))e.sent[i]=e.axes[i];else ++e.txFailures;}}
+  uint32_t now=millis();
+  // Replace obsolete telemetry only before its first byte. A started SysEx finishes intact.
+  if(e.replyIsPreview&&!e.offset&&(!e.preview.active(now)||!freshPreview(now)||e.previewSequence!=lastCanonical.sequence)){e.length=0;e.replyIsPreview=false;++e.previewDropped;}
+  lite::transmit(e,config,axesDue,isBle?4:16,[&](){return sendReplyPart(e,isBle);},[&](lite::Event v){return sendEvent(e,isBle,v);});
 }
 void preview(Endpoint&e){
-  uint32_t now=millis();if(e.length||!e.ready||!e.subscribeUntil||int32_t(e.subscribeUntil-now)<=0||now-e.lastField<200)return;
-  // Performance edges take priority over optional telemetry.
-  if(e.events.size())return;
-  e.lastField=now;JsonDocument doc;doc["op"]="field";doc["uid"]=uid;auto data=doc["data"].to<JsonObject>();auto cells=data["mm"].to<JsonArray>();bool fresh=sensorReady&&lastSensorFrameMs&&now-lastSensorFrameMs<=kSensorStaleMs;
-  for(int i=0;i<64;++i){if(fresh&&(lastCanonical.validMask&(UINT64_C(1)<<i)))cells.add(lastCanonical.distanceMm[i]);else cells.add(nullptr);}
+  uint32_t now=millis();if(e.length||!e.ready||!e.preview.due(now,lastCanonical.sequence,freshPreview(now)))return;
+  if(e.panic||e.events.size())return;
+  JsonDocument doc;doc["op"]="field";doc["uid"]=uid;auto data=doc["data"].to<JsonObject>();auto cells=data["mm"].to<JsonArray>();
+  for(int i=0;i<64;++i){if(lastCanonical.validMask&(UINT64_C(1)<<i))cells.add(lastCanonical.distanceMm[i]);else cells.add(nullptr);}
+  data["seq"]=lastCanonical.sequence;data["captureUs"]=lastCanonical.capturedUs;
   data["x"]=e.axes[0];data["y"]=e.axes[1];data["z"]=e.axes[2];data["presence"]=e.presence;data["spank"]=e.noteHeld;queueReply(e,doc);
+  if(e.length){e.replyIsPreview=true;e.previewSequence=lastCanonical.sequence;e.preview.mark(lastCanonical.sequence);}
 }
 void receiveUsb(){
-  if(usb.length)return;midiEventPacket_t packet;
+  if(usb.length&&(!usb.replyIsPreview||usb.offset))return;midiEventPacket_t packet;
   for(int i=0;i<48&&midi.readPacket(&packet);++i){uint8_t cin=packet.header&15,n=cin==4?3:cin>=5&&cin<=7?cin-4:0;if((packet.header>>4)!=0)continue;const uint8_t bytes[]={packet.byte1,packet.byte2,packet.byte3};for(int j=0;j<n;++j)if(usb.decoder.feed(bytes[j],millis())){handle(usb,false);return;}}
 }
 void receiveBle(){
-  if(!bleRx||ble.length)return;if(rxOverflow.exchange(false)){ble.decoder.reset();xQueueReset(bleRx);}
+  if(!bleRx||(ble.length&&(!ble.replyIsPreview||ble.offset)))return;if(rxOverflow.exchange(false)){ble.decoder.reset();xQueueReset(bleRx);}
   RxChunk chunk;
   for(int i=0;i<4&&xQueueReceive(bleRx,&chunk,0)==pdTRUE;++i){if(chunk.epoch!=bleEpoch.load())continue;for(int j=2;j<chunk.n;++j){uint8_t v=chunk.bytes[j];if((v&0x80)&&v!=0xf0&&v!=0xf7)continue;if(ble.decoder.feed(v,millis())){handle(ble,true);return;}}}
 }
@@ -180,7 +196,7 @@ void resetBonds(){
   releasePerformance(usb);releasePerformance(ble);
   for(int i=0;i<NimBLEDevice::getNumBonds();++i)NimBLEDevice::whiteListRemove(NimBLEDevice::getBondedAddress(i));
   if(bleHandle.load()!=BLE_HS_CONN_HANDLE_NONE)server->disconnect(bleHandle.load());
-  NimBLEDevice::deleteAllBonds();pairStart=millis();usb.subscribeUntil=ble.subscribeUntil=0;usb.decoder.reset();ble.decoder.reset();if(bleRx)xQueueReset(bleRx);advDirty=true;resetAfterMs=0;
+  NimBLEDevice::deleteAllBonds();pairStart=millis();usb.preview.subscribe(0,millis());ble.preview.subscribe(0,millis());usb.decoder.reset();ble.decoder.reset();if(bleRx)xQueueReset(bleRx);advDirty=true;resetAfterMs=0;
 }
 void begin(){
   pairStart=millis();
@@ -189,19 +205,20 @@ void begin(){
   USB.productName("Bearamin Lite");USB.manufacturerName("Hivemind Synthesis");USB.serialNumber(uid);midi.begin();USB.begin();
   bearcvSetup();Wire.setTimeOut(20);
   preferences.begin("bearamin-lite",false);Record a={},b={};bool av=readRecord("slot0",a),bv=readRecord("slot1",b);if(av||bv){const Record&r=av&&(!bv||a.generation>b.generation)?a:b;config=r.settings;revision=r.generation;}
-  applyConfig();beginBle();Serial.printf("Bearamin Lite %s build %lu; USB MIDI + bonded BLE MIDI; settings revision %lu\n",LITE_VERSION,(unsigned long)LITE_BUILD_ID,(unsigned long)revision);
+  applyConfig();beginBle();esp_ota_img_states_t otaState{};otaPendingVerification=esp_ota_get_state_partition(esp_ota_get_running_partition(),&otaState)==ESP_OK&&otaState==ESP_OTA_IMG_PENDING_VERIFY;otaBootAt=millis();commissioning::begin(millis());Serial.printf("Bearamin Lite %s build %lu; USB MIDI + bonded BLE MIDI; settings revision %lu\n",LITE_VERSION,(unsigned long)LITE_BUILD_ID,(unsigned long)revision);
 }
 void loop(){
-  uint32_t now=millis();if(!dacReady&&now-lastDacRecoveryMs>=bearcv_boot::kRetryMs){lastDacRecoveryMs=now;DacProvisionStatus status=DacProvisionStatus::kAddressVerifyFailed;dacReady=beginDacs(&status);if(dacReady)outputFault=nonDacOutputFault||!sensorReady;Serial.printf("DAC recovery: %s\n",dacProvisionStatusText(status));}
-  pollChaosImu(now);Wire.setTimeOut(20);readSensor();serviceOutputs(esp_timer_get_time());
+  uint32_t now=millis();if(otaPendingVerification){if(uint32_t(now-otaBootAt)>=10000&&sensorReady&&lastSensorFrameMs&&uint32_t(now-lastSensorFrameMs)<=kSensorStaleMs&&dacReady&&!outputFault&&esp_ota_mark_app_valid_cancel_rollback()==ESP_OK)otaPendingVerification=false;else if(uint32_t(now-otaBootAt)>30000)ESP.restart();}midiUpdater.poll(now);if(midiUpdater.active&&!midiUpdater.committed&&!tud_mounted())midiUpdater.abort();if(midiUpdater.committed&&int32_t(now-midiUpdater.restartAt)>=0&&!usb.length)ESP.restart();
+  if(!midiUpdater.active){if(!dacReady&&now-lastDacRecoveryMs>=bearcv_boot::kRetryMs){lastDacRecoveryMs=now;DacProvisionStatus status=DacProvisionStatus::kAddressVerifyFailed;dacReady=beginDacs(&status);if(dacReady)outputFault=nonDacOutputFault||!sensorReady;Serial.printf("DAC recovery: %s\n",dacProvisionStatusText(status));}
+  if(!commissioning::sequence.active())pollChaosImu(now);Wire.setTimeOut(20);readSensor();if(commissioning::sequence.active()){commissioning::tick(millis());if(!commissioning::sequence.active()){applyConfig();chaosUnlock.begin(millis());}}else serviceOutputs(esp_timer_get_time());}else forceSafeOutputs();
   if(now-rateEpoch>=1000){measuredHz=float(frameCount-rateFrames)*1000/uint32_t(now-rateEpoch);rateFrames=frameCount;rateEpoch=now;}
   bool usbReady=tud_mounted();if(usbReady!=usb.ready){usb.clear();usb.ready=usbReady;usb.panic=usbReady;}
   uint32_t epoch=bleEpoch.load();bool bleReady=bleSecure.load()&&bleSubscribed.load();if(ble.epoch!=epoch||bleReady!=ble.ready){ble.clear();ble.ready=bleReady;ble.epoch=epoch;ble.panic=bleReady;}
-  samplePerformance(usb);samplePerformance(ble);
+  if(!midiUpdater.active&&!commissioning::sequence.active()){samplePerformance(usb);samplePerformance(ble);}
   bool due=now-lastMidiMs>=1000u/config.rate;if(due)lastMidiMs=now;
-  transmit(usb,false,due);transmit(ble,true,due);
+  transmit(usb,false,due&&!midiUpdater.active);transmit(ble,true,due&&!midiUpdater.active);
   receiveUsb();receiveBle();usb.decoder.expire(now);ble.decoder.expire(now);
-  preview(usb);preview(ble);
+  if(!midiUpdater.active&&!commissioning::sequence.active()){preview(usb);preview(ble);}
   static bool wasOpen=true;bool open=lite::pairingOpen(now,pairStart.load());if(open!=wasOpen){wasOpen=open;advDirty=true;}if(server&&advDirty.exchange(false))advertise();
   if(resetAfterMs&&int32_t(now-resetAfterMs)>=0&&!usb.length&&!ble.length)resetBonds();
   delay(1);

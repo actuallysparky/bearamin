@@ -8,7 +8,7 @@ def prepare(product,build,output,root,companions=None,entry=None,version=None,nu
  def add(src,name):
   if src.is_symlink():raise ValueError('Symlink build artifact')
   data=src.read_bytes()
-  if b'/Users/' in data or b'AGENTS.md' in data:raise ValueError('Private machine data in firmware; rebuild with normalized paths')
+  if b'/Users/' in data or b'/Volumes/' in data or b'AGENTS.md' in data:raise ValueError('Private machine data in firmware; rebuild with normalized paths')
   (output/name).write_bytes(data);files[name]={'size':len(data),'sha256':hashlib.sha256(data).hexdigest()};return data
  m={'schema':1,'product':product,'files':files,'build':number or int(time.time()),'version':version}
  if product=='lite':
@@ -19,6 +19,9 @@ def prepare(product,build,output,root,companions=None,entry=None,version=None,nu
   full=add(build/'Bearamin-Lite-MIDI--full.bin','Bearamin-Lite-MIDI.bin');app=add(build/'Bearamin-Lite-MIDI--app.bin','Bearamin-Lite-MIDI-app.bin');add(build/'Bearamin-Lite-MIDI--partitions.bin','Bearamin-Lite-MIDI-partitions.bin')
   if len(full)!=4194304 or full[0]!=0xe9 or struct.unpack_from('<H',full,12)[0]!=9 or full[0x10000:0x10000+len(app)]!=app or hashlib.sha256(app[:-32]).digest()!=app[-32:]:raise ValueError('Invalid Lite build')
   m['installer']={'hardware':['bearcv-dual-mcp4728-v1'],'imageSha256':app[-32:].hex(),'schema':1,'target':'bearamin-lite-midi-prototype','version':m['version'],'build':m['build'],'chip':'ESP32-S3','offset':0,'size':len(full),'sha256':hashlib.sha256(full).hexdigest(),'url':'installer/Bearamin-Lite-MIDI.bin'}
+  if source.get('update')=='sysex':
+   if source.get('update_abi')!=1 or source.get('update_chunk_size')!=256 or not 512<=len(app)<=0x140000 or not re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}',m['version']) or any(int(x)>127 for x in m['version'].split('.')):raise ValueError('Invalid Lite MIDI update ABI')
+   m['installer']['midi']={'schema':1,'target':'bearamin-lite-midi-prototype','hardware':'bearcv-dual-mcp4728-v1','method':'sysex','abi':1,'version':m['version'],'build':m['build'],'url':'installer/Bearamin-Lite-MIDI-app.bin','size':len(app),'sha256':hashlib.sha256(app).hexdigest(),'imageSha256':app[-32:].hex()}
   catalog=json.loads((companions/'family.json').read_text());m['companions']={'bridge':catalog['products']['bridge']}
   for name in ['T-Dongle-MIDI.bin','TDongleBridge.bin','partition-table.bin']:add(companions/name,name)
  elif product=='virtual':
