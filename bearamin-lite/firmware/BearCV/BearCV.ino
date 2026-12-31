@@ -5,13 +5,35 @@
 #include <algorithm>
 #include <cmath>
 #include <esp_timer.h>
+#include "../common/bearcv_sensor_startup.h"
+#ifdef LITE_EXPERIMENT_AUTO_RECOVERY
+#include "../common/lite_auto_recovery_esp.h"
+#endif
+#ifdef LITE_STARTUP_DIAGNOSTICS
+#include "../common/lite_boot_diagnostics.h"
+#define LITE_BOOT_NOTE(stage, detail, outcome) lite_boot::record(lite_boot::Stage::stage, uint32_t(detail), outcome, millis())
+#define LITE_BOOT_STEP(stage, expression) lite_boot::step(lite_boot::Stage::stage, [&](){ return (expression); })
+#else
+#define LITE_BOOT_NOTE(stage, detail, outcome) ((void)0)
+#define LITE_BOOT_STEP(stage, expression) (expression)
+#endif
+
+#ifdef LITE_TIMING_EXPERIMENT
+#include "../common/lite_timing_esp.h"
+#endif
 
 #include "../../third_party/bearfield-core/include/bearfield/bearfield.h"
 #include "../common/bearcv_output.h"
 #include "../common/bearcv_matrix_display.h"
 #include "../common/bearcv_spank.h"
 #include "../common/bearcv_dac_boot_policy.h"
+#ifdef LITE_DAC_CLOCK_EXPERIMENT
+#include "../common/lite_dac_clock.h"
+#endif
 #include "../common/chaos_lorenz.h"
+#ifdef LITE_CV250_EXPERIMENT
+#include "../common/lite_cv_schedule.h"
+#endif
 #include "../common/trajectory_keyframe.h"
 
 namespace {
@@ -44,6 +66,12 @@ bearamin_trajectory::EvaluatedAxes trajectoryAxes = {};
 bearcv::SixCvCodes currentCodes = bearcv::safeZeroCodes();
 uint32_t sourceSequence = 0;
 uint64_t lastOutputUs = 0;
+#ifdef LITE_CV250_EXPERIMENT
+lite_schedule::Periodic outputSchedule(1000000ULL/kOutputHz);
+lite_schedule::Periodic displaySchedule(1000000ULL/kDisplayHz);
+bool performanceDisplayTrajectoryValid=false;
+void pausePerformanceSchedules(){outputSchedule.pause();displaySchedule.pause();performanceDisplayTrajectoryValid=false;}
+#endif
 uint32_t lastSensorFrameMs = 0;
 bool sensorReady = false;
 bool dacReady = false;
@@ -62,6 +90,14 @@ float imuBaselineG = 1.0f;
 bool imuReady = false;
 uint32_t lastImuPollMs = 0;
 uint32_t lastChaosImpactMs = 0;
+
+inline int readPerformanceKnob(uint8_t pin) {
+#ifdef LITE_TIMING_EXPERIMENT
+  return lite_timing::knob(pin, pin == kRangeAdcPin ? 0 : 1);
+#else
+  return analogRead(pin);
+#endif
+}
 
 bool qmiRead(uint8_t reg, uint8_t *data, uint8_t length) {
   Wire.beginTransmission(0x6B); Wire.write(reg);
@@ -305,9 +341,13 @@ bool recoverDacBus() {
 }
 
 bool startDacWire(uint32_t frequency = 100000) {
+#ifdef LITE_DAC_CLOCK_EXPERIMENT
+  return lite_dac_clock::beginAtClock(dacWire,kDacSdaPin,kDacSclPin,frequency,kDacWireTimeoutMs);
+#else
   const bool ok = dacWire.begin(kDacSdaPin, kDacSclPin, frequency);
   dacWire.setTimeOut(kDacWireTimeoutMs);
   return ok;
+#endif
 }
 
 bool waitDacReady(uint8_t bits) {
@@ -451,6 +491,25 @@ void forceSafeOutputs() {
   if (dacReady) writeCvCodes(currentCodes);
 }
 
+inline bool writePerformanceCvCodes(const bearcv::SixCvCodes &codes) {
+#ifdef LITE_TIMING_EXPERIMENT
+  const uint64_t started=lite_timing::enabled()?esp_timer_get_time():0;
+#endif
+  const bool ok=writeCvCodes(codes);
+#ifdef LITE_TIMING_EXPERIMENT
+  if(started&&ok)lite_timing::cv(started,codes.xBipolar,codes.yBipolar,codes.zBipolar,
+      codes.xUnipolar,codes.yUnipolar,codes.zUnipolar);
+#endif
+  return ok;
+}
+inline void recordCommandedGate(int index,bool level){
+#ifdef LITE_TIMING_EXPERIMENT
+  if(lite_timing::enabled())lite_timing::gate(index,level,outputFault);
+#else
+  (void)index;(void)level;
+#endif
+}
+
 bool verifySafeDacEeprom(uint8_t address, const uint16_t codes[4], uint8_t device) {
   for (uint8_t attempt = 0; attempt < bearcv_boot::kAttempts; ++attempt) {
     if (!waitDacReady(address & 7) || !startDacWire()) continue;
@@ -547,12 +606,24 @@ bool beginSensor() {
   Wire.end();
   Wire.begin(kSensorSdaPin, kSensorSclPin, 400000);
   delay(250);
-  return matrixSensor.begin(0x29, &Wire, 400000) &&
-         matrixSensor.setResolution(64) &&
-         matrixSensor.setRangingFrequency(kMatrixSourceHz) &&
-         matrixSensor.setTargetOrder(VL53L7CX_TARGET_ORDER_STRONGEST) &&
-         matrixSensor.setIntegrationTime(10) &&
-         matrixSensor.startRanging();
+#ifdef BEARCV_SENSOR_STARTUP_RETRY
+  return LITE_BOOT_STEP(SensorBegin, bearcv::initializeSensorBounded(
+         [](){return matrixSensor.begin(0x29, &Wire, 400000);},
+         [](){
+           forceSafeOutputs();Wire.end();
+           // LPn disables communications; this is not a sensor power reset.
+           digitalWrite(kSensorLprPin, LOW);delay(10);
+           digitalWrite(kSensorLprPin, HIGH);
+           Wire.begin(kSensorSdaPin, kSensorSclPin, 400000);delay(250);
+         })) &&
+#else
+  return LITE_BOOT_STEP(SensorBegin, matrixSensor.begin(0x29, &Wire, 400000)) &&
+#endif
+         LITE_BOOT_STEP(SensorResolution, matrixSensor.setResolution(64)) &&
+         LITE_BOOT_STEP(SensorFrequency, matrixSensor.setRangingFrequency(kMatrixSourceHz)) &&
+         LITE_BOOT_STEP(SensorOrder, matrixSensor.setTargetOrder(VL53L7CX_TARGET_ORDER_STRONGEST)) &&
+         LITE_BOOT_STEP(SensorIntegration, matrixSensor.setIntegrationTime(10)) &&
+         LITE_BOOT_STEP(SensorRanging, matrixSensor.startRanging());
 }
 
 void updateSpankGesture(const bearfield::DepthFrame8x8 &frame, uint32_t nowMs,
@@ -614,7 +685,7 @@ void readSensorFrame() {
       fieldState.xNorm12, fieldState.yNorm12, fieldState.zNorm12,
       fieldState.pitchNorm12, fieldState.rollNorm12};
   const uint16_t tauMs = bearcv::trajectoryTauMs(
-      bearcv::normalizedKnob(analogRead(kSlewAdcPin)));
+      bearcv::normalizedKnob(readPerformanceKnob(kSlewAdcPin)));
   if (!trajectoryAuthority.publishTarget(targetNorm, sourceEpochMs, tauMs)) {
     nonDacOutputFault = true;
     outputFault = true;
@@ -625,6 +696,9 @@ void readSensorFrame() {
 }
 
 void updateDisplay(bool trajectoryValid) {
+#ifdef LITE_TIMING_EXPERIMENT
+  const uint64_t timingStart = lite_timing::enabled()?esp_timer_get_time():0;
+#endif
   display.clear();
   if (outputFault) {
     for (uint8_t i = 0; i < 8; ++i) {
@@ -670,37 +744,58 @@ void updateDisplay(bool trajectoryValid) {
   drawStatus(3, sensorState, kStatusYellow, kStatusGreen, kStatusRed);
   drawStatus(4, sensorState, kStatusYellow, kStatusGreen, kStatusRed);
   display.show();
+#ifdef LITE_TIMING_EXPERIMENT
+  if(timingStart)lite_timing::display(timingStart);
+#endif
 }
 
+#ifdef LITE_CV250_EXPERIMENT
+void servicePerformanceDisplay(uint64_t nowUs){
+  if(displaySchedule.due(nowUs))updateDisplay(performanceDisplayTrajectoryValid);
+}
+#endif
+
 void serviceOutputs(uint64_t nowUs) {
+#ifdef LITE_CV250_EXPERIMENT
+  if(!outputSchedule.due(nowUs))return;
+#else
   constexpr uint64_t kOutputPeriodUs = 1000000ULL / kOutputHz;
   if (lastOutputUs != 0 && nowUs - lastOutputUs < kOutputPeriodUs) return;
+#endif
   lastOutputUs = nowUs;
   const uint32_t nowMs = millis();
   const bool sourceStale = lastSensorFrameMs == 0 ||
       nowMs - lastSensorFrameMs > kSensorStaleMs;
   if (sourceStale) { spankGesture.reset(); fieldState.spankHeld = false; }
-  const float range = bearcv::normalizedKnob(analogRead(kRangeAdcPin));
+  const float range = bearcv::normalizedKnob(readPerformanceKnob(kRangeAdcPin));
   if (chaosUnlock.active()) {
     const float elapsed = chaosLastUs == 0 ? 1.0f / kOutputHz :
         static_cast<float>(nowUs - chaosLastUs) / 1000000.0f;
     chaosLastUs = nowUs;
     const bearcv_chaos::Axes axes = chaosLorenz.tick(
-        elapsed, bearcv::normalizedKnob(analogRead(kSlewAdcPin)), chaosInfluence);
+        elapsed, bearcv::normalizedKnob(readPerformanceKnob(kSlewAdcPin)), chaosInfluence);
     currentCodes = bearcv::targetCodes(!outputFault, axes.x, axes.y, axes.z, range);
-    if (dacReady && !writeCvCodes(currentCodes)) {
+    if (dacReady && !writePerformanceCvCodes(currentCodes)) {
+      LITE_BOOT_NOTE(DacWrite, uint32_t(bipolarDacState) | (uint32_t(unipolarDacState)<<8), 2);
       outputFault = true;
       dacReady = false;
     }
     digitalWrite(kPresenceGatePin, !outputFault && fieldState.present ? HIGH : LOW);
     digitalWrite(kSpankGatePin, !outputFault && fieldState.spankHeld ? HIGH : LOW);
+    recordCommandedGate(0,!outputFault&&fieldState.present);
+    recordCommandedGate(1,!outputFault&&fieldState.spankHeld);
+#ifdef LITE_CV250_EXPERIMENT
+    performanceDisplayTrajectoryValid=true;
+#else
     updateDisplay(true);
+#endif
     return;
   }
   const uint16_t tauMs = bearcv::trajectoryTauMs(
-      bearcv::normalizedKnob(analogRead(kSlewAdcPin)));
+      bearcv::normalizedKnob(readPerformanceKnob(kSlewAdcPin)));
   if (!sourceStale && trajectoryAuthority.hasKeyframe() &&
       !trajectoryAuthority.changeTau(tauMs, nowMs)) {
+    LITE_BOOT_NOTE(TrajectoryTau, 0, 2);
     nonDacOutputFault = true;
     outputFault = true;
   }
@@ -714,7 +809,8 @@ void serviceOutputs(uint64_t nowUs) {
       trajectoryAxes.norm[bearamin_trajectory::AXIS_Y],
       trajectoryAxes.norm[bearamin_trajectory::AXIS_Z], range);
   currentCodes = targets;
-  if (dacReady && !writeCvCodes(currentCodes)) {
+  if (dacReady && !writePerformanceCvCodes(currentCodes)) {
+    LITE_BOOT_NOTE(DacWrite, uint32_t(bipolarDacState) | (uint32_t(unipolarDacState)<<8), 2);
     outputFault = true;
     dacReady = false;
   }
@@ -722,7 +818,13 @@ void serviceOutputs(uint64_t nowUs) {
                !outputFault && trajectoryValid && fieldState.present ? HIGH : LOW);
   digitalWrite(kSpankGatePin,
                !outputFault && trajectoryValid && fieldState.spankHeld ? HIGH : LOW);
+  recordCommandedGate(0,!outputFault&&trajectoryValid&&fieldState.present);
+  recordCommandedGate(1,!outputFault&&trajectoryValid&&fieldState.spankHeld);
+#ifdef LITE_CV250_EXPERIMENT
+  performanceDisplayTrajectoryValid=trajectoryValid;
+#else
   updateDisplay(trajectoryValid);
+#endif
 }
 
 }  // namespace
@@ -735,6 +837,10 @@ void setup() {
   pinMode(kUnipolarLdacPin, OUTPUT);
   holdDacProvisionOutputsSafe();
   forceSafeOutputs();
+#ifdef LITE_EXPERIMENT_AUTO_RECOVERY
+  lite_recovery_esp::earlyBootCheck(forceSafeOutputs);
+#endif
+  LITE_BOOT_NOTE(SafeGpio, 0, 1);
   Serial.begin(115200);
   const uint32_t serialWaitStartMs = millis();
   while (!Serial && millis() - serialWaitStartMs < 1000) delay(10);
@@ -747,6 +853,7 @@ void setup() {
   setDisplayBrightness(32);
   display.clear();
   display.show();
+  LITE_BOOT_NOTE(Display, 0, 1);
   chaosUnlock.begin(millis());
   // ESP32 Wire.begin() does not change pins on an already active bus.
   Wire.end();
@@ -757,9 +864,15 @@ void setup() {
       qmiWrite(0x04, 0x36) && qmiWrite(0x06, 0x00) && qmiWrite(0x08, 0x03);
   Wire.end();
   Wire.begin(kSensorSdaPin, kSensorSclPin, 400000);
+  LITE_BOOT_NOTE(Imu, imuReady, 1);
+  LITE_BOOT_NOTE(Dac, 0, 0);
   DacProvisionStatus dacProvisionStatus =
       DacProvisionStatus::kUnexpectedInitialAddressState;
   dacReady = beginDacs(&dacProvisionStatus);
+  LITE_BOOT_NOTE(Dac, dacProvisionStatus, dacReady?1:2);
+#if defined(LITE_DAC_CLOCK_EXPERIMENT) && defined(LITE_STARTUP_DIAGNOSTICS)
+  LITE_BOOT_NOTE(DacClock,dacWire.getClock(),dacReady?1:2);
+#endif
   Serial.print("MCP4728 address provisioning: ");
   Serial.println(dacProvisionStatusText(dacProvisionStatus));
   Serial.println(dacReady ? "MCP4728 initialization: ready"
@@ -769,6 +882,7 @@ void setup() {
   nonDacOutputFault = !sensorReady;
   outputFault = !dacReady || nonDacOutputFault;
   if (outputFault) forceSafeOutputs();
+  LITE_BOOT_NOTE(HardwareDone, uint32_t(dacReady)|(uint32_t(sensorReady)<<1)|(uint32_t(outputFault)<<2), outputFault?2:1);
   updateDisplay(false);
 }
 
@@ -784,6 +898,9 @@ void loop() {
   pollChaosImu(millis());
   readSensorFrame();
   serviceOutputs(static_cast<uint64_t>(esp_timer_get_time()));
+#ifdef LITE_CV250_EXPERIMENT
+  servicePerformanceDisplay(static_cast<uint64_t>(esp_timer_get_time()));
+#endif
 }
 
 #elif defined(BEARCV_JACK_SWEEP)

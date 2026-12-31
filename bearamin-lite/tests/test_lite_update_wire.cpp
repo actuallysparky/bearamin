@@ -23,7 +23,7 @@ for(int size=1;size<=256;++size){
   for(int k=0;k<size;++k)expected[k]=uint8_t(k*131+size);
   for(int k=0;k<size;k+=3){unsigned a=expected[k],b=k+1<size?expected[k+1]:0,c=k+2<size?expected[k+2]:0;b64+=alphabet[a>>2];b64+=alphabet[((a&3)<<4)|(b>>4)];b64+=k+1<size?alphabet[((b&15)<<2)|(c>>6)]:'=';b64+=k+2<size?alphabet[c&63]:'=';}
   doc["bytesB64"]=b64;assert(lite_update::parseChunk(doc.as<JsonObjectConst>(),offset,seq,bytes,n)&&n==unsigned(size)&&!memcmp(bytes,expected,n));
-  if(size==256){JsonDocument frame;frame["op"]="update.chunk";frame["request"]=999999u;frame["uid"]="lite-d40592412034";frame["data"].set(doc);size_t z=serializeJson(frame,text,sizeof(text));assert(z<512);size_t encoded=lite::encode(text,z,wire,sizeof(wire));assert(encoded<600);}
+  if(size==256){JsonDocument frame;frame["op"]="update.chunk";frame["request"]=999999u;frame["uid"]="lite-001122334455";frame["data"].set(doc);size_t z=serializeJson(frame,text,sizeof(text));assert(z<512);size_t encoded=lite::encode(text,z,wire,sizeof(wire));assert(encoded<600);}
 }
 doc["bytesB64"]=std::string(344,'A');assert(!lite_update::parseChunk(doc.as<JsonObjectConst>(),offset,seq,bytes,n));
 }

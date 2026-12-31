@@ -4,6 +4,9 @@
 #include <cstring>
 #include <cmath>
 #include <initializer_list>
+#ifdef LITE_BLE_SYSEX_FIX_EXPERIMENT
+#include "lite_ble_codec.h"
+#endif
 namespace lite {
 constexpr uint32_t kPairingMs=120000;
 constexpr size_t kMaxJson=4096, kMaxWire=4690;
@@ -13,9 +16,16 @@ struct Settings {
   bool invertX=false,invertY=false,invertZ=false,presenceEnabled=true,spankEnabled=true;
   int note=60,velocity=100,near=60,far=600,hold=250,cells=4;
   int spankSpeed=250,spankDepth=150,cooldown=300,rotation=180;
-  bool mirror=true,displayEnabled=true;
+  bool mirror=true,displayEnabled=true,midiFollowsRange=false;
   int brightness=50;
 };
+// The new flag occupies old padding; preserve the stored schema-1 layout.
+static_assert(sizeof(Settings)==92 && offsetof(Settings,brightness)==88 &&
+              offsetof(Settings,midiFollowsRange)==86, "Settings storage layout changed");
+inline uint8_t attenuateMidi(uint8_t value,float range) {
+  const float amount=range<0?0:range>1?1:range;
+  return static_cast<uint8_t>(std::lround(64.0f+(int(value)-64)*amount));
+}
 inline bool valid(const Settings&s) {
   const int cc[]={s.ccX,s.ccY,s.ccZ,s.ccPresence};
   for(int v:cc)if(v<0||v>119)return false;
@@ -31,6 +41,14 @@ inline uint8_t mapAxis(uint16_t norm,int curve,bool invert) {
 inline uint8_t brightnessRaw(int percent){return static_cast<uint8_t>((percent*32+50)/100);}
 inline bool pairingOpen(uint32_t now,uint32_t start){return uint32_t(now-start)<kPairingMs;}
 inline uint32_t crc32(const uint8_t*p,size_t n){uint32_t crc=~0u;while(n--){crc^=*p++;for(int i=0;i<8;++i)crc=(crc>>1)^((0u-(crc&1))&0xedb88320u);}return ~crc;}
+struct Record{uint32_t magic,schema,generation;Settings settings;uint32_t crc;};
+inline bool readStoredRecord(Record&r){
+  if(r.magic!=0x42414c54||(r.schema!=1&&r.schema!=2)||!r.generation||
+     r.crc!=crc32(reinterpret_cast<const uint8_t*>(&r),offsetof(Record,crc)))return false;
+  // The new flag occupies padding in schema 1, not a serialized boolean.
+  if(r.schema==1)r.settings.midiFollowsRange=false;
+  return valid(r.settings);
+}
 // Incremental packed SysEx decoder; real-time bytes may interleave without cancelling it.
 class Decoder {
   size_t prefix_=0,size_=0; uint8_t high_=0,group_=0;bool active_=false;
@@ -63,12 +81,17 @@ inline size_t encode(const char*json,size_t n,uint8_t*out,size_t cap){
 }
 struct BleSlice{size_t consumed=0,length=0;};
 inline BleSlice bleSlice(const uint8_t*wire,size_t remaining,uint16_t mtu,uint16_t timestamp,uint8_t*packet,size_t cap){
+#ifdef LITE_BLE_SYSEX_FIX_EXPERIMENT
+  const auto slice=lite_ble::sysexSlice(wire,remaining,mtu,timestamp,packet,cap);
+  return {slice.consumed,slice.length};
+#else
   if(mtu<23||cap<20||!remaining)return {};
   size_t limit=mtu-6;if(limit>cap-3)limit=cap-3;
   BleSlice out;out.consumed=remaining<limit?remaining:limit;out.length=2;
   packet[0]=0x80|((timestamp>>7)&63);packet[1]=0x80|(timestamp&127);
   for(size_t i=0;i<out.consumed;++i){if(wire[i]==0xf7)packet[out.length++]=0x80|(timestamp&127);packet[out.length++]=wire[i];}
   return out;
+#endif
 }
 struct Event{uint8_t status,a,b;};
 class Events {
@@ -88,7 +111,7 @@ struct PerformanceState {
   void capturePanic(Event v){uint8_t ch=v.status&15;panicMask|=uint16_t(1u<<ch);if((v.status&0xf0)==0xb0)panicCc[ch]=v.a;}
   bool push(Event v){if(events.push(v))return true;while(events.front()){capturePanic(*events.front());events.pop();}capturePanic(v);panic=true;noteHeld=presence=false;return false;}
   void release(){if(noteHeld)push({uint8_t(0x80|(channel-1)),note,0});if(presence)push({uint8_t(0xb0|(channel-1)),presenceCc,0});noteHeld=presence=false;for(auto&v:sent)v=255;}
-  void sample(const Settings&s,bool healthy,bool detected,bool spank,const uint16_t*norm){
+  void sample(const Settings&s,bool healthy,bool detected,bool spank,const uint16_t*norm,float range=1.0f){
     if(!ready)return;
     bool active=healthy&&detected,held=active&&spank&&s.spankEnabled;
     if(channel!=s.channel||note!=s.note||presenceCc!=s.ccPresence)release();
@@ -97,7 +120,10 @@ struct PerformanceState {
     if(p!=presence&&push({uint8_t(0xb0|(channel-1)),presenceCc,uint8_t(p?127:0)}))presence=p;
     if(held!=noteHeld&&push({uint8_t((held?0x90:0x80)|(channel-1)),note,uint8_t(held?s.velocity:0)}))noteHeld=held;
     const int curves[]={s.curveX,s.curveY,s.curveZ};const bool invert[]={s.invertX,s.invertY,s.invertZ};
-    for(int i=0;i<3;++i)axes[i]=active?mapAxis(norm[i],curves[i],invert[i]):0;
+    for(int i=0;i<3;++i){
+      const uint8_t value=active?mapAxis(norm[i],curves[i],invert[i]):0;
+      axes[i]=s.midiFollowsRange?attenuateMidi(value,range):value;
+    }
   }
 };
 } // namespace lite

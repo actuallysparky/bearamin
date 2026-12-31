@@ -8,7 +8,7 @@ OUT="${LITE_OUTPUT_DIR:-$ROOT/_local/latest-roms/bearamin-lite-midi}"
 mkdir -p "$BUILD" "$OUT"
 FQBN='esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,PSRAM=enabled,FlashSize=4M,PartitionScheme=default'
 BUILD_ID="${LITE_BUILD_ID:-$(date -u +%s)}"
-VERSION="${LITE_VERSION:-0.2.1.7}"
+VERSION="${LITE_VERSION:-0.2.1.26}"
 [[ "$BUILD_ID" =~ ^[0-9]+$ && "$VERSION" =~ ^[a-zA-Z0-9.+-]+$ ]] || exit 2
 arduino-cli --config-dir "$CACHE/data" core list --format json > "$BUILD/core.json"
 arduino-cli --config-dir "$CACHE/data" lib list --format json > "$BUILD/libraries.json"
@@ -20,7 +20,7 @@ assert any(x['library']['name']=='Adafruit VL53L7CX' and x['library']['version']
 assert any(x['library']['name']=='Adafruit NeoPixel' and x['library']['version']=='1.15.5' for x in libs['installed_libraries']), 'Requires Adafruit NeoPixel@1.15.5'
 assert any(x['library']['name']=='NimBLE-Arduino' and x['library']['version']=='2.5.0' for x in libs['installed_libraries']), 'Requires NimBLE-Arduino@2.5.0'
 PY
-FLAGS="'-DUSB_PRODUCT=\"Bearamin Lite\"' '-DUSB_MANUFACTURER=\"Hivemind Synthesis\"' -ffile-prefix-map=$HOME=/source -fmacro-prefix-map=$HOME=/source -ffile-prefix-map=/Volumes/EngineeringState=/build -fmacro-prefix-map=/Volumes/EngineeringState=/build -DLITE_BUILD_ID=${BUILD_ID}UL -DLITE_VERSION=\"$VERSION\" -DVL53L7CX_DISABLE_AMBIENT_PER_SPAD -DVL53L7CX_DISABLE_NB_SPADS_ENABLED -DVL53L7CX_DISABLE_SIGNAL_PER_SPAD -DVL53L7CX_DISABLE_RANGE_SIGMA_MM -DVL53L7CX_DISABLE_REFLECTANCE_PERCENT -DVL53L7CX_DISABLE_MOTION_INDICATOR -DCONFIG_BT_NIMBLE_ROLE_CENTRAL_DISABLED -DCONFIG_BT_NIMBLE_ROLE_OBSERVER_DISABLED -DCONFIG_BT_NIMBLE_MAX_CONNECTIONS=1"
+FLAGS="'-DUSB_PRODUCT=\"Bearamin Lite\"' '-DUSB_MANUFACTURER=\"Hivemind Synthesis\"' -ffile-prefix-map=$HOME=/source -fmacro-prefix-map=$HOME=/source -ffile-prefix-map=/Volumes/EngineeringState=/build -fmacro-prefix-map=/Volumes/EngineeringState=/build -DLITE_RELEASE_CV250=1 -DLITE_BUILD_ID=${BUILD_ID}UL -DLITE_VERSION=\"$VERSION\" -DVL53L7CX_DISABLE_AMBIENT_PER_SPAD -DVL53L7CX_DISABLE_NB_SPADS_ENABLED -DVL53L7CX_DISABLE_SIGNAL_PER_SPAD -DVL53L7CX_DISABLE_RANGE_SIGMA_MM -DVL53L7CX_DISABLE_REFLECTANCE_PERCENT -DVL53L7CX_DISABLE_MOTION_INDICATOR -DCONFIG_BT_NIMBLE_ROLE_CENTRAL_DISABLED -DCONFIG_BT_NIMBLE_ROLE_OBSERVER_DISABLED -DCONFIG_BT_NIMBLE_MAX_CONNECTIONS=1"
 arduino-cli --config-dir "$CACHE/data" compile --fqbn "$FQBN" --libraries "$CACHE/user/libraries" --build-property "compiler.cpp.extra_flags=$FLAGS" --build-property "compiler.c.extra_flags=$FLAGS" --build-path "$BUILD/build" --output-dir "$BUILD/output" "$ROOT/firmware/BearaminLiteMidi"
 nm -C "$BUILD/build/BearaminLiteMidi.ino.elf" > "$BUILD/symbols.txt"
 if rg -q 'WiFiClass|esp_wifi_init|esp_wifi_start|WebServer::|MDNSResponder::' "$BUILD/symbols.txt"; then echo 'Forbidden Wi-Fi dependency' >&2; exit 1; fi

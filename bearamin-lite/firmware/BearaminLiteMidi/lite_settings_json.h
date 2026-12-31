@@ -12,11 +12,14 @@ void writeSettings(JsonObject obj,const Settings&s){
 #define WRITE_BOOL(k) obj[#k]=s.k;
   LITE_BOOL_FIELDS(WRITE_BOOL)
 #undef WRITE_BOOL
+  obj["midiFollowsRange"]=s.midiFollowsRange;
   obj["curveX"]=curveName(s.curveX);obj["curveY"]=curveName(s.curveY);obj["curveZ"]=curveName(s.curveZ);
   obj["rotation"]=s.rotation==90?"90":s.rotation==180?"180":s.rotation==270?"270":"0";
 }
 bool readSettings(JsonObjectConst obj,Settings&s){
-  if(obj.isNull()||obj.size()!=27)return false;
+  if(obj.isNull()||obj.size()!=(obj["midiFollowsRange"].isUnbound()?27u:28u))return false;
+  if(!obj["midiFollowsRange"].isUnbound()&&!obj["midiFollowsRange"].is<bool>())return false;
+  s.midiFollowsRange=obj["midiFollowsRange"]|false;
 #define READ_INT(k) if(!obj[#k].is<int>())return false; s.k=obj[#k].as<int>();
   LITE_INT_FIELDS(READ_INT)
 #undef READ_INT

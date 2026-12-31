@@ -16,7 +16,12 @@ constexpr uint8_t kUnipolarLdacPin = 40;
 constexpr uint8_t kBipolarDacAddress = 0x60;
 constexpr uint8_t kUnipolarDacAddress = 0x61;
 constexpr uint8_t kMatrixSourceHz = 15;
+#ifdef LITE_CV250_EXPERIMENT
+constexpr uint16_t kOutputHz = 250;
+constexpr uint16_t kDisplayHz = 30;
+#else
 constexpr uint8_t kOutputHz = 30;
+#endif
 constexpr uint32_t kSensorStaleMs = 250;
 
 constexpr bearfield::SensorMountConfig kSensorMount = {

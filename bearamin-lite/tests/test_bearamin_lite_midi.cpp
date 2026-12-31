@@ -31,8 +31,52 @@ void testPreview(){
     e.length=350;e.offset=0;e.axes[0]=99;capacity=100;auto count=order.size();pump(false);assert(order.size()==count&&e.offset==0);capacity=2;pump(true);assert(order[count]==0xb0&&e.offset>0);
   }
 }
-int main(){testPreview();
-  JsonDocument settings;lite::Settings s;lite::writeSettings(settings.to<JsonObject>(),s);lite::Settings decoded;assert(lite::readSettings(settings.as<JsonObjectConst>(),decoded));assert(settings.size()==27);assert(decoded.channel==1&&decoded.rotation==180&&decoded.brightness==50);settings["channel"]=7;settings["curveX"]="steep";settings["rotation"]="90";assert(lite::readSettings(settings.as<JsonObjectConst>(),decoded)&&decoded.channel==7&&decoded.curveX==2&&decoded.rotation==90);settings["channel"]="1";assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["channel"]=1;settings["mirror"]=1;assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["mirror"]=false;settings["rotation"]="90oops";assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["rotation"]=90;settings["extra"]=true;assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));
+void testMidiRange(){
+  lite::Settings s;assert(!s.midiFollowsRange);
+  lite::PerformanceState usb,ble;usb.ready=ble.ready=true;
+  const uint16_t norm[]={0,2048,4095};
+  for(float range:{0.0f,0.5f,1.0f}){
+    usb.sample(s,true,true,false,norm,range);
+    assert(usb.axes[0]==0&&usb.axes[1]==64&&usb.axes[2]==127);
+  }
+  s.midiFollowsRange=true;
+  for(auto* e:{&usb,&ble}){
+    e->sample(s,true,true,true,norm,0.0f);
+    for(auto v:e->axes)assert(v==64);
+    assert(e->noteHeld&&e->presence);
+    e->sample(s,true,true,true,norm,0.5f);
+    assert(e->axes[0]==32&&e->axes[1]==64&&e->axes[2]==96);
+    e->sample(s,true,true,true,norm,1.0f);
+    assert(e->axes[0]==0&&e->axes[1]==64&&e->axes[2]==127);
+    e->sample(s,false,false,false,norm,0.0f);
+    for(auto v:e->axes)assert(v==64);
+    assert(!e->noteHeld&&!e->presence);
+  }
+  for(int curve=0;curve<3;++curve)for(bool invert:{false,true}){
+    s.curveX=curve;s.invertX=invert;
+    for(uint16_t n=0;n<4096;++n){
+      uint16_t values[]={n,n,n};usb.sample(s,true,true,false,values,1.0f);
+      assert(usb.axes[0]==lite::mapAxis(n,curve,invert));
+      usb.sample(s,true,true,false,values,0.0f);assert(usb.axes[0]==64);
+    }
+  }
+  lite::Record legacy={};legacy.magic=0x42414c54;legacy.schema=1;legacy.generation=7;
+  legacy.settings.channel=9;legacy.settings.brightness=73;
+  reinterpret_cast<unsigned char*>(&legacy.settings)[offsetof(lite::Settings,midiFollowsRange)]=0xa5;
+  legacy.crc=lite::crc32(reinterpret_cast<const uint8_t*>(&legacy),offsetof(lite::Record,crc));
+  assert(lite::readStoredRecord(legacy)&&!legacy.settings.midiFollowsRange);
+  assert(legacy.settings.channel==9&&legacy.settings.brightness==73&&legacy.generation==7);
+  legacy.schema=2;legacy.settings.midiFollowsRange=true;
+  legacy.crc=lite::crc32(reinterpret_cast<const uint8_t*>(&legacy),offsetof(lite::Record,crc));
+  assert(lite::readStoredRecord(legacy)&&legacy.settings.midiFollowsRange);
+  legacy.crc^=1;assert(!lite::readStoredRecord(legacy));
+  JsonDocument doc;lite::writeSettings(doc.to<JsonObject>(),s);
+  lite::Settings decoded;assert(lite::readSettings(doc.as<JsonObjectConst>(),decoded)&&decoded.midiFollowsRange);
+  doc.remove("midiFollowsRange");assert(lite::readSettings(doc.as<JsonObjectConst>(),decoded)&&!decoded.midiFollowsRange);
+  doc["midiFollowsRange"]=1;assert(!lite::readSettings(doc.as<JsonObjectConst>(),decoded));
+}
+int main(){testPreview();testMidiRange();
+  JsonDocument settings;lite::Settings s;lite::writeSettings(settings.to<JsonObject>(),s);lite::Settings decoded;assert(lite::readSettings(settings.as<JsonObjectConst>(),decoded));assert(settings.size()==28);assert(decoded.channel==1&&decoded.rotation==180&&decoded.brightness==50);settings["channel"]=7;settings["curveX"]="steep";settings["rotation"]="90";assert(lite::readSettings(settings.as<JsonObjectConst>(),decoded)&&decoded.channel==7&&decoded.curveX==2&&decoded.rotation==90);settings["channel"]="1";assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["channel"]=1;settings["mirror"]=1;assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["mirror"]=false;settings["rotation"]="90oops";assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["rotation"]=90;settings["extra"]=true;assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));
 assert(lite::valid(s));assert(lite::brightnessRaw(50)==16&&lite::brightnessRaw(100)==32&&lite::brightnessRaw(0)==0);
   for(int ch=1;ch<=16;++ch){s.channel=ch;assert(lite::valid(s));}s.channel=17;assert(!lite::valid(s));s=lite::Settings();s.ccY=s.ccX;assert(!lite::valid(s));s=lite::Settings();s.near=s.far;assert(!lite::valid(s));
   assert(lite::pairingOpen(119999,0)&&!lite::pairingOpen(120000,0));assert(lite::pairingOpen(30,UINT32_MAX-20));

@@ -1,5 +1,6 @@
 // Opt-in prototype target. Reuse the current production CV/DAC implementation
 // without changing the existing production/diagnostic targets or manual copper.
+#include "lite_release_profile.h"
 #include <USB.h>
 #include <USBMIDI.h>
 #include <ArduinoJson.h>
@@ -15,6 +16,7 @@
 #include "build_identity.h"
 #define setup bearcvSetup
 #define loop bearcvLoop
+#define BEARCV_SENSOR_STARTUP_RETRY 1
 #include "../BearCV/BearCV.ino"
 #undef setup
 #undef loop

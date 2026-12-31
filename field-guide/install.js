@@ -32,7 +32,7 @@ async function prepareInstall(model,device,reinstall=false){
   if(!reinstall&&I.usbMidiReconnect(device,release.midi)){
     installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent='USB is the update trail.';installElement('ready-status').textContent='Firmware updates use USB MIDI. Connect a data USB cable and choose Connect again. Bluetooth MIDI stays available for settings.';installElement('play-guide').textContent='Connect again ↗';installElement('play-guide').href='install.html?connect=1';return;
   }
-  if(I.midiReady(device,release.midi)&&!reinstall&&I.versionState(device.version,release.version).enabled){
+  if(I.midiReady(device,release.midi)&&!reinstall&&(model==='lite'?P.updateState(device,release):I.versionState(device.version,release.version)).enabled){
     installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent='An update is ready.';installElement('ready-status').textContent='A few fresh tracks for your bear. Update over MIDI, then get back to the racket.';installElement('play-guide').textContent='Update ↗';installElement('play-guide').href=guideLink(model,device,'&update=1');window.scrollTo?.({top:0});return;
   }
   const binary=await fetch(release.url,{cache:'no-store'});if(!binary.ok)throw Error('Could not download firmware. Reload and try again.');
