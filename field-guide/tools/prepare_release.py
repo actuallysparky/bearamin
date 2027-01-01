@@ -8,7 +8,11 @@ def prepare(product,build,output,root,companions=None,entry=None,version=None,nu
  def add(src,name):
   if src.is_symlink():raise ValueError('Symlink build artifact')
   data=src.read_bytes()
-  if b'/Users/' in data or b'/Volumes/' in data or b'AGENTS.md' in data:raise ValueError('Private machine data in firmware; rebuild with normalized paths')
+  # These assertion strings originate in Arm's prebuilt macOS newlib, not this host.
+  screened=data
+  for vendor_file in (b'gdtoa-gethex.c',b'mprec.c'):
+   screened=screened.replace(b'/Volumes/data/jenkins/workspace/GNU-toolchain/arm-13/src/newlib-cygwin/newlib/libc/stdlib/'+vendor_file,b'/toolchain/newlib/'+vendor_file)
+  if b'/Users/' in screened or b'/Volumes/' in screened or b'AGENTS.md' in screened:raise ValueError('Private machine data in firmware; rebuild with normalized paths')
   (output/name).write_bytes(data);files[name]={'size':len(data),'sha256':hashlib.sha256(data).hexdigest()};return data
  m={'schema':1,'product':product,'files':files,'build':number or int(time.time()),'version':version}
  if product=='lite':
