@@ -9,7 +9,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from family_artifacts import SPECS, validate
 class FamilyArtifacts(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory(dir='/private/tmp');self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
         block=bytearray(512);struct.pack_into('<8I',block,0,0x0A324655,0x9E5D5157,0x2000,0x10000000,256,0,1,0xE48BFF56);struct.pack_into('<I',block,508,0x0AB16F30)
         app=b'A'*64;app+=hashlib.sha256(app).digest();parts=b'P'*32;full=bytearray(16*1024*1024);full[0]=0xe9;struct.pack_into('<H',full,12,9);full[0x10000:0x10000+len(app)]=app;full[0x8000:0x8000+len(parts)]=parts
         (self.root/'TDongleBridge.bin').write_bytes(app);(self.root/'partition-table.bin').write_bytes(parts)
