@@ -4,7 +4,7 @@ const I=require('../install-protocol.js'),P=require('../protocol.js');
 function harness({model='slofo',mode='success',returnAt=1500,malformedFinish=false,lostFinish=false,reinstall=false,reboot=true,transientDisconnect=false}={}){
   let clock=0,committed=false,permissions=0,identityRequests=0;
   const messages=[],snapshots=[],sent=[],elements=new Map();
-  const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',style:{},hidden:false,disabled:false,close(){},classList:{add(){},remove(){},toggle(){}}});return elements.get(id);};
+  const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',style:{},hidden:false,disabled:false,setAttribute(){},close(){},classList:{add(){},remove(){},toggle(){}}});return elements.get(id);};
   const bytes=new Uint8Array(model==='slofo'?4096:700),spec=I.midiModels[model];
   const release={schema:1,target:spec.target,hardware:spec.hardware,url:spec.url,method:'sysex',abi:1,version:model==='slofo'?'2026.12.28.2':model==='lite'?'0.2.1.4':'0.2.1.0',build:2026122802,size:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),...(spec.address!==undefined?{address:spec.address}:{}),...(model==='lite'?{imageSha256:'b'.repeat(64)}:{})};
   const target={protocol:1,uid:'mock-physical-unit',model,hardware:spec.hardware,version:model==='lite'?'0.2.1.0':'0.0.0.1',build:model==='lite'?2026122001:0,transport:'USB MIDI',capabilities:{update:'sysex',updateAbi:1,settings:false,field:false,diagnostics:false,display:false}};

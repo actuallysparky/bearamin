@@ -7,6 +7,7 @@ const pending=new Map(), probes=new Map(), bridgePending=new Map();
 const keys={channel:[1,16],rate:[1,30],ccX:[0,119],ccY:[0,119],ccZ:[0,119],ccPresence:[0,119],note:[0,127],velocity:[1,127],near:[20,1000],far:[50,1500],hold:[0,1000],cells:[1,64],spankSpeed:[50,2000],spankDepth:[20,500],cooldown:[50,2000],smoothing:[0,500],brightness:[0,100]};
 const toggles=['presenceEnabled','spankEnabled','invertX','invertY','invertZ','mirror','displayEnabled','midiFollowsRange'];
 function toast(text){$('toast').textContent=text;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),4500);}
+function missingNumber(){return draft && Object.keys(keys).some(key=>draft[key]===null);}
 function dirty(){return draft&&JSON.stringify(draft)!==JSON.stringify(saved);}
 function action(name,label,kind='subtle',disabled=false){return `<button class="button ${kind}" data-action="${name}" ${disabled?'disabled':''}>${label}</button>`;}
 function card(tag,title,body){return `<section class="card"><span class="eyebrow">${tag}</span><h2>${title}</h2>${body}</section>`;}
@@ -27,7 +28,7 @@ const settingHelp={
   near:'The near edge of your patch of forest: sets the closest usable depth. Default: 60 mm.',
   far:'The far edge of your patch of forest: sets the furthest usable depth. Default: 600 mm.',
   spankSpeed:'Sets the minimum speed of a hand moving toward the sensor to trigger Spank. Default: 250 mm/s.',
-  spankDepth:'Sets how close your hand must be to trigger Spank. Default: 150 mm.',
+  spankDepth:'Sets how close your hand must be to trigger Spank. Default: 150 mm. To turn off Spank, set this below Near.',
   cooldown:'Give that swat a moment to settle: sets the shortest wait between Spank triggers, helping prevent double hits. Default: 300 ms.',
   smoothing:'Softens rapid changes in Virtual’s MIDI and VCV movement values. Rack Slew adds further smoothing. Default: 40 ms.',
   mirror:'Flips left and right across the sensing field. Default: on for Lite; off for Virtual.',
@@ -47,9 +48,9 @@ function release(){const family=familyCatalog.products?.[device?.model];if(famil
 function sync(){document.querySelector('.live-rail').hidden=['bridge','slofo'].includes(device?.model);
   $('device-name').textContent=device?names[device.model]:'No bear connected';$('transport').textContent=device?(device.transport||'MIDI connected'):'USB MIDI or Bluetooth MIDI';
   $('version-label').textContent=device?`Firmware ${device.version}`:'A cable. A bear. Let’s begin.';$('connection-text').textContent=device?'Connected':'Disconnected';$('connection-dot').style.background=device?'var(--lime)':'var(--muted)';
-  $('connect').textContent=device?'Disconnect':'Connect your module ↗';$('connect').disabled=busy;$('save').hidden=device?.model==='slofo';$('revert').hidden=device?.model==='slofo';$('save').disabled=!dirty()||busy;$('revert').disabled=!dirty()||busy;
-  $('save-state').textContent=updateOutcome?updateOutcome.message:busy?'Please keep your module connected.':!device?'Say hello to your bear. We’ll read its settings.':!draft?device?.model==='slofo'?'Ready for firmware updates. Musical controls stay on the encoder.':device?.model==='bridge'?'Ready for USB and wireless MIDI.':'Settings could not be read.':dirty()?'Unsaved changes.':'All tucked away. Your settings are saved.';
-  $('save-state').classList.toggle('dirty',!!dirty());$('pause').disabled=!device?.capabilities?.field;
+  $('connect').textContent=device?'Disconnect':'Connect your module ↗';$('connect').disabled=busy;$('save').hidden=device?.model==='slofo';$('revert').hidden=device?.model==='slofo';$('save').disabled=!dirty()||busy||missingNumber();$('revert').disabled=!dirty()||busy;
+  $('save-state').textContent=updateOutcome?updateOutcome.message:busy?'Please keep your module connected.':!device?'Say hello to your bear. We’ll read its settings.':!draft?device?.model==='slofo'?'Ready for firmware updates. Musical controls stay on the encoder.':device?.model==='bridge'?'Ready for USB and wireless MIDI.':'Settings could not be read.':missingNumber()?'Enter a value or leave the field to restore it.':dirty()?'Unsaved changes.':'All tucked away. Your settings are saved.';
+  $('save-state').classList.toggle('dirty',!!dirty());syncPause();
 }
 function commissioningGuide() {
   const phase = device?.diagnostics?.commissioning;
@@ -108,6 +109,18 @@ function systemPage(){
 }
 function render(){hideHelp();$('breadcrumb').textContent=`FIELD GUIDE / ${page==='midi'?(device?.model==='slofo'?'YOUR SLOFO':'MIDI & GESTURES'):'SYSTEM'}`;document.querySelectorAll('nav [data-page]').forEach(b=>{if(b.dataset.page==='midi')b.innerHTML='<span>01</span> '+(device?.model==='slofo'?'Your SloFo':'MIDI & gestures');b.dataset.page===page?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');});$('content').innerHTML=updateStatusCard()+(page==='midi'?midiPage():systemPage());sync();}
 function modal(title,body,confirm,label){$('modal-body').innerHTML=`<h2>${title}</h2>${body}${confirm?`<div class="actions">${action(confirm,label,'primary')}</div>`:''}`;$('modal').showModal();}
+function previewRate(){
+  return device?.capabilities?.fieldRates?.includes(15) ? 15 : 5;
+}
+function subscribePreview(timeout=8000){
+  return request('field.subscribe',{hz:paused ? 0 : previewRate()},timeout);
+}
+let changingPreview=false;
+function syncPause(){
+  $('pause').textContent=paused?'▶':'Ⅱ';
+  $('pause').setAttribute('aria-label',paused?'Resume live field':'Pause live field');
+  $('pause').disabled=busy||changingPreview||!device?.capabilities?.field;
+}
 function request(op,data={},timeout=8000){if(!device||!output)return Promise.reject(Error('Connect your module first.'));const request=nextRequest++;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(request);const error=Error('Your module did not respond. Reconnect and try again.');error.code='MIDI_REPLY_TIMEOUT';error.operation=op;reject(error);},timeout);pending.set(request,{resolve,reject,timer,op,uid:device.uid});try{output.send(P.encode({op,request,uid:device.uid,data}));}catch(e){clearTimeout(timer);pending.delete(request);reject(e);}});}
 function bridgeMessage(data){const bytes=Array.from(data||[]);if(bytes.length!==10||bytes[0]!==0xf0||bytes[1]!==0x7d||bytes[2]!==0x41||bytes[3]!==0x42||bytes[4]!==3||bytes[5]!==0x22||bytes[9]!==0xf7)return null;if(![0,1].includes(bytes[7])||![0,1,2].includes(bytes[8]))return null;return {request:bytes[6],enabled:bytes[7]===1,result:bytes[8]};}
 function bridgeRequestPeerThru(command,enabled){if(!output||device?.model!=='bridge')return Promise.reject(Error('Connect the T-Dongle first.'));const request=bridgeRequest++&0x7f||1;const bytes=command===0x20?[0xf0,0x7d,0x41,0x42,3,command,request,0xf7]:[0xf0,0x7d,0x41,0x42,3,command,request,enabled?1:0,0xf7];return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{bridgePending.delete(request);reject(Error('The bridge did not answer. Reconnect and try again.'));},4000);bridgePending.set(request,{resolve,reject,timer});try{output.send(new Uint8Array(bytes));}catch(e){clearTimeout(timer);bridgePending.delete(request);reject(e);}});}
@@ -133,9 +146,17 @@ function receive(event,port){const bridge=bridgeMessage(event.data);if(bridge&&p
   const probe=probes.get(msg.request);if(probe&&msg.op==='identity'&&probeIdentity(probe,port,msg.data)){clearTimeout(probe.timer);probes.delete(msg.request);probe.resolve({device:msg.data,input:port,output:probe.output});return;}
   if(port!==input||msg.uid!==device?.uid)return;
   const wait=pending.get(msg.request);if(wait){if(msg.op!==wait.op&&msg.op!=='error')return;clearTimeout(wait.timer);pending.delete(msg.request);msg.op==='error'?wait.reject(Error(msg.error||'The device could not apply this change.')):wait.resolve(msg.data);return;}
-  if(msg.op==='field'&&msg.data&&Array.isArray(msg.data.mm)&&msg.data.mm.length===64&&msg.data.mm.every(v=>v===null||(Number.isFinite(v)&&v>0&&v<=4000))){frame=msg.data;lastFrame=Date.now();if(!paused)paint();}
+  if(!paused&&msg.op==='field'&&msg.data&&Array.isArray(msg.data.mm)&&msg.data.mm.length===64&&msg.data.mm.every(v=>v===null||(Number.isFinite(v)&&v>0&&v<=4000))){frame=msg.data;lastFrame=Date.now();paint();}
 }
-async function disconnect(){generation++;for(const q of pending.values()){clearTimeout(q.timer);const error=Error('Device disconnected.');error.code='MIDI_DISCONNECTED';error.operation=q.op;q.reject(error);}pending.clear();for(const q of bridgePending.values()){clearTimeout(q.timer);q.reject(Error('Device disconnected.'));}bridgePending.clear();bridgePeerThru=null;device=null;input=null;output=null;saved=null;draft=null;frame=null;lastFrame=0;render();paint();if(access)for(const port of access.inputs.values())port.onmidimessage=null;}
+async function disconnect(){
+  // Send before clearing the session. A missing reply must never delay teardown.
+  if(!['transferring','restarting'].includes(updateOutcome?.phase) && device?.capabilities?.field && output?.state!=='disconnected'){
+    request('field.subscribe',{hz:0},1000).catch(()=>{});
+  }
+  paused=false;
+  changingPreview=false;
+  generation++;
+  for(const q of pending.values()){clearTimeout(q.timer);const error=Error('Device disconnected.');error.code='MIDI_DISCONNECTED';error.operation=q.op;q.reject(error);}pending.clear();for(const q of bridgePending.values()){clearTimeout(q.timer);q.reject(Error('Device disconnected.'));}bridgePending.clear();bridgePeerThru=null;device=null;input=null;output=null;saved=null;draft=null;frame=null;lastFrame=0;render();paint();if(access)for(const port of access.inputs.values())port.onmidimessage=null;}
 function midiCandidate(port) {
   return /bearamin|slofo/i.test(port.name || '') || /^ESP32S3_DEV$/i.test(port.name || '');
 }
@@ -225,12 +246,12 @@ async function connect(){if(device){if(dirty()){modal('Discard unsaved changes?'
     else await attach(devices[0]);
   }catch(e){toast(e.name==='SecurityError'||e.name==='NotAllowedError'?'Allow MIDI access to connect your module.':e.message);}finally{busy=false;render();}
 }
-async function attach(found,{afterUpdate=false}={}){device=found.device;input=found.input;output=found.output;
+async function attach(found,{afterUpdate=false}={}){paused=false;device=found.device;input=found.input;output=found.output;
   if(updateOutcome?.phase==='failed'&&device.uid===updateOutcome.target.uid&&(!identicalReinstall(updateOutcome.target,updateOutcome.expected)||updateOutcome.committed&&updateOutcome.disconnected)){try{BearaminInstall.verifyUpdatedIdentity(device,updateOutcome.target,updateOutcome.expected);updateOutcome.phase='verified';updateOutcome.message=`Update verified. ${names[device.model]} is running ${device.version}.`;}catch{}}
   if(['verified','restarted'].includes(updateOutcome?.phase)&&device.uid!==updateOutcome.target.uid)updateOutcome=null;
-render();if(device.model==='bridge'){try{bridgePeerThru=await bridgeRequestPeerThru(0x20);}catch(e){toast(e.message);}render();return;}if(!device.capabilities.settings){render();if(!afterUpdate&&new URLSearchParams(location.search).get('update')==='1'){await loadCatalog();if(new URLSearchParams(location.search).get('reinstall')==='1'||release()?.version!==device.version)await update();}return;}try{const response=await request('settings.read');validate(response.settings);saved=clone(response.settings);draft=clone(saved);device.settingsRevision=response.revision;if(device.capabilities.diagnostics)device.diagnostics=await request('diagnostics.read');if(device.capabilities.field)await request('field.subscribe',{hz:5});}catch(e){toast(e.message);}render();if(!afterUpdate&&new URLSearchParams(location.search).get('update')==='1'){await loadCatalog();if(new URLSearchParams(location.search).get('reinstall')==='1'||release()?.version!==device.version)await update();}}
+render();if(device.model==='bridge'){try{bridgePeerThru=await bridgeRequestPeerThru(0x20);}catch(e){toast(e.message);}render();return;}if(!device.capabilities.settings){render();if(!afterUpdate&&new URLSearchParams(location.search).get('update')==='1'){await loadCatalog();if(new URLSearchParams(location.search).get('reinstall')==='1'||release()?.version!==device.version)await update();}return;}try{const response=await request('settings.read');validate(response.settings);saved=clone(response.settings);draft=clone(saved);device.settingsRevision=response.revision;if(device.capabilities.diagnostics)device.diagnostics=await request('diagnostics.read');if(device.capabilities.field)await subscribePreview();}catch(e){toast(e.message);}render();if(!afterUpdate&&new URLSearchParams(location.search).get('update')==='1'){await loadCatalog();if(new URLSearchParams(location.search).get('reinstall')==='1'||release()?.version!==device.version)await update();}}
 function validate(settings){if(!settings||typeof settings!=='object'||Array.isArray(settings))throw Error('Settings could not be read.');for(const [key,[lo,hi]]of Object.entries(keys)){if(key==='brightness'&&!device?.capabilities?.display)continue;if(key==='smoothing'&&device?.model!=='virtual')continue;if(!Number.isInteger(settings[key])||settings[key]<lo||settings[key]>hi)throw Error('Check '+key+'.');}for(const key of toggles){if(key==='midiFollowsRange'&&!(device?.model==='lite'&&device?.capabilities?.midiFollowsRange))continue;if(key==='displayEnabled'&&!device?.capabilities?.display)continue;if(typeof settings[key]!=='boolean')throw Error('Check '+key+'.');}for(const a of ['X','Y','Z'])if(!['linear','gentle','steep'].includes(settings['curve'+a]))throw Error('Choose a response curve.');if(!['0','90','180','270'].includes(String(settings.rotation)))throw Error('Choose an orientation.');if(settings.near>=settings.far)throw Error('Near distance must be less than far distance.');const ccs=[settings.ccX,settings.ccY,settings.ccZ,...(settings.presenceEnabled?[settings.ccPresence]:[])];if(new Set(ccs).size!==ccs.length)throw Error('Use a different CC for each signal.');if(![15,30].includes(settings.rate)||(device?.model==='virtual'&&settings.rate!==15))throw Error('Choose a supported response rate.');}
-async function save(){try{validate(draft);busy=true;sync();await request('settings.write',{revision:device.settingsRevision,settings:draft});const response=await request('settings.read');validate(response.settings);if(JSON.stringify(Object.entries(response.settings).sort())!==JSON.stringify(Object.entries(draft).sort()))throw Error('Settings readback did not match. Reconnect before saving again.');saved=clone(response.settings);draft=clone(saved);device.settingsRevision=response.revision;toast('Settings saved.');}catch(e){toast(e.message);}finally{busy=false;render();}}
+async function save(){if(missingNumber())return;try{validate(draft);busy=true;sync();await request('settings.write',{revision:device.settingsRevision,settings:draft});const response=await request('settings.read');validate(response.settings);if(JSON.stringify(Object.entries(response.settings).sort())!==JSON.stringify(Object.entries(draft).sort()))throw Error('Settings readback did not match. Reconnect before saving again.');saved=clone(response.settings);draft=clone(saved);device.settingsRevision=response.revision;toast('Settings saved.');}catch(e){toast(e.message);}finally{busy=false;render();}}
 async function loadCatalog(){try{const response=await fetch('installer/family.json',{cache:'no-store'});if(!response.ok)throw Error();const v=await response.json();if(v.schema!==1||!v.products)throw Error();for(const [model,release]of Object.entries(v.products))BearaminInstall.validateFamily(release,model);familyCatalog=v;}catch{familyCatalog={products:{}};}try{const response=await fetch('installer/release.json',{cache:'no-store'});installerRelease=response.ok?BearaminInstall.validate(await response.json()):null;}catch{installerRelease=null;}try{const response=await fetch('firmware/latest.json',{cache:'no-store'});if(!response.ok)throw Error();const data=await response.json();if(data.schema!==1||!data.products||typeof data.products!=='object'||Array.isArray(data.products))throw Error();for(const r of Object.values(data.products)){if(!Number.isSafeInteger(r.build)||r.build<0||!Number.isSafeInteger(r.size)||r.size<=0||r.size>4*1024*1024||!Array.isArray(r.hardware)||!r.hardware.every(v=>typeof v==='string')||typeof r.version!=='string'||typeof r.url!=='string'||!/^([a-f0-9]{64})$/.test(r.sha256)||!/^([a-f0-9]{64})$/.test(r.imageSha256))throw Error();}catalog=data;}catch{catalog={products:{}};toast('Could not check for updates. Try again.');}render();}
 async function update(){const r=release(),state=['virtual','bridge','slofo'].includes(device?.model)&&r?BearaminInstall.versionState(device.version,r.version):P.updateState(device,r);if(!state.enabled||!device.capabilities.update)return;if(dirty())return toast('Save or revert your settings first.');modal(state.label+' firmware?',`<p>A brief paws in the performance. Keep your module connected via USB until the update is finished.</p><p>Installing ${html(r.version)}.</p>`,'update-confirm',state.label);}
 function confirmUpdateMessage(){$('save-state').textContent=updateOutcome.message;const message=$('update-progress-message');if(message)message.textContent=updateOutcome.message;}
@@ -335,7 +356,7 @@ async function install(){const target=clone(device),r=release();let committed=fa
         try{liteUpdateConnection(target);const abort=await request('update.abort',{},3000);if(abort?.ok!==true)throw Error('Abort was not confirmed.');
           // update.begin clears preview leases on Lite. Restore only after an
           // acknowledged abort; a missing abort response does not prove safety.
-          if(target.capabilities.field)await request('field.subscribe',{hz:5},3000).catch(()=>{});
+          if(target.capabilities.field)await subscribePreview(3000).catch(()=>{});
           message+=' Transfer cancelled safely.';
         }catch{message+=' Transfer cancellation was not confirmed; reconnect to check the module.';}
       }
@@ -357,21 +378,58 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-help]');if
 document.addEventListener('keydown',e=>{if(e.key==='Escape')hideHelp();});
 window.addEventListener('resize',hideHelp);window.addEventListener('scroll',hideHelp,true);
 document.addEventListener('click',e=>{const nav=e.target.closest('[data-page]');if(nav&&!busy){page=nav.dataset.page;render();}const b=e.target.closest('[data-action]');if(b&&!b.disabled&&!busy&&actions[b.dataset.action])actions[b.dataset.action]();});
-$('content').addEventListener('input',e=>{if(!draft||busy)return;const t=e.target,key=t.dataset.key;if(!key)return;draft[key]=t.type==='checkbox'?t.checked:['number','range'].includes(t.type)||['channel','rate'].includes(key)?Number(t.value):t.value;if(key==='brightness')$('brightness-value').textContent=t.value+'%';sync();});
+$('content').addEventListener('input',e=>{
+  if(!draft||busy)return;
+  const field=e.target, key=field.dataset.key;
+  if(!key)return;
+  if(field.type==='checkbox')draft[key]=field.checked;
+  else if(['number','range'].includes(field.type)||['channel','rate'].includes(key)){
+    draft[key]=field.value===''?null:Number(field.value);
+  }else draft[key]=field.value;
+  if(key==='brightness')$('brightness-value').textContent=field.value+'%';
+  sync();
+});
+$('content').addEventListener('focusout',e=>{
+  const field=e.target, key=field.dataset.key;
+  if(field.type!=='number'||!draft||draft[key]!==null)return;
+  draft[key]=saved[key];
+  field.value=String(saved[key]);
+  sync();
+});
 $('content').addEventListener('change',e=>{if(e.target.id==='bridge-peer-thru'&&!busy)setBridgePeerThru(e.target.checked);});
 $('connect').addEventListener('click',connect);$('save').addEventListener('click',save);$('revert').addEventListener('click',()=>{draft=clone(saved);render();});$('close-modal').addEventListener('click',()=>$('modal').close());document.querySelector('.brand').addEventListener('click',e=>{if(busy)e.preventDefault();});
-$('pause').addEventListener('click',()=>{paused=!paused;$('pause').textContent=paused?'▶':'Ⅱ';$('pause').setAttribute('aria-label',paused?'Resume live field':'Pause live field');});
+$('pause').addEventListener('click',async()=>{
+  if(busy||changingPreview||!device?.capabilities?.field)return;
+  changingPreview=true;
+  const session=generation;
+  paused=!paused;
+  if(!paused){frame=null;lastFrame=0;}
+  syncPause();
+  paint();
+  try{await subscribePreview(3000);}
+  catch(error){
+    if(session!==generation)return;
+    paused=!paused;
+    paint();
+    toast(error.message);
+  }finally{
+    if(session===generation){
+      changingPreview=false;
+      syncPause();
+    }
+  }
+});
 function previewStrength(mm,range){
   const near=range?.near,far=range?.far;
   if(!Number.isInteger(mm)||mm<=0||!Number.isInteger(near)||!Number.isInteger(far)||near<20||near>1000||far<50||far>1500||near>=far||mm>far)return null;
   return Math.max(0,Math.min(1,(far-mm)/(far-near)));
 }
-function paint(){const ctx=$('matrix').getContext('2d'),fresh=device&&frame&&Date.now()-lastFrame<1000;ctx.fillStyle='#081710';ctx.fillRect(0,0,320,320);for(let i=0;i<64;i++){const v=fresh?frame.mm[i]:null;const strength=previewStrength(v,Number.isInteger(frame?.near)&&Number.isInteger(frame?.far)?frame:saved);ctx.fillStyle=strength===null?'#0b1c14':`rgb(${20+Math.round(24*strength)},${53+Math.round(155*strength)},${38+Math.round(175*strength)})`;ctx.beginPath();ctx.roundRect(i%8*40+3,Math.floor(i/8)*40+3,34,34,5);ctx.fill();}for(const a of ['x','y','z']){const v=fresh&&Number.isInteger(frame[a])&&frame[a]>=0&&frame[a]<=127?frame[a]:null;$('value-'+a).textContent=v??'—';$('bar-'+a).style.width=(v===null?0:v/127*100)+'%';}$('presence').textContent=fresh&&frame.presence?'● PRESENCE':'○ PRESENCE';$('spank').textContent=fresh&&frame.spank?'● SPANK':'○ SPANK';$('monitor-state').textContent=!device?'Connect, then wave a paw. Your field will appear here.':!device.capabilities.field?'Field preview is unavailable on this firmware.':fresh?'Your paws, as seen by your bear.':'Waiting for fresh pawprints.';}
-render();paint();loadCatalog();setInterval(()=>{if(!paused||Date.now()-lastFrame>=1000)paint();},200);
+function paint(){const ctx=$('matrix').getContext('2d'),fresh=device&&frame&&(paused||Date.now()-lastFrame<1000);ctx.fillStyle='#081710';ctx.fillRect(0,0,320,320);for(let i=0;i<64;i++){const v=fresh?frame.mm[i]:null;const strength=previewStrength(v,Number.isInteger(frame?.near)&&Number.isInteger(frame?.far)?frame:saved);ctx.fillStyle=strength===null?'#0b1c14':`rgb(${20+Math.round(24*strength)},${53+Math.round(155*strength)},${38+Math.round(175*strength)})`;ctx.beginPath();ctx.roundRect(i%8*40+3,Math.floor(i/8)*40+3,34,34,5);ctx.fill();}for(const a of ['x','y','z']){const v=fresh&&Number.isInteger(frame[a])&&frame[a]>=0&&frame[a]<=127?frame[a]:null;$('value-'+a).textContent=v??'—';$('bar-'+a).style.width=(v===null?0:v/127*100)+'%';}$('presence').textContent=fresh&&frame.presence?'● PRESENCE':'○ PRESENCE';$('spank').textContent=fresh&&frame.spank?'● SPANK':'○ SPANK';$('monitor-state').textContent=!device?'Connect, then wave a paw. Your field will appear here.':!device.capabilities.field?'Field preview is unavailable on this firmware.':paused?'Live field paused.':fresh?'Your paws, as seen by your bear.':'Waiting for fresh pawprints.';}
+render();paint();loadCatalog();setInterval(()=>{if(!paused)paint();},200);
 
 
 if(new URLSearchParams(location.search).get("connect")==="1")connect();
 
 
 // Renew the optional preview lease only while this editor owns a connected session.
-setInterval(()=>{if(device?.capabilities?.field&&!busy)request('field.subscribe',{hz:5}).catch(()=>{});},60000);
+setInterval(()=>{if(device?.capabilities?.field&&!busy&&!paused&&!changingPreview)subscribePreview().catch(()=>{});},60000);
