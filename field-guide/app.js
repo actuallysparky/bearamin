@@ -72,11 +72,19 @@ function commissioningGuide() {
     <p>A green check means you’re ready to play. If you see a red X, restart Lite and try again.</p></section>`;
 }
 
+function slofoUpdateGuide() {
+  if (updateOutcome?.phase !== 'verified' || device?.model !== 'slofo' ||
+      updateOutcome.target.model !== 'slofo' || device.uid !== updateOutcome.target.uid ||
+      device.version !== updateOutcome.expected.version || device.build !== updateOutcome.expected.build ||
+      device.version === updateOutcome.target.version) return '';
+  return '<p>After a version change, SloFo shows a green check for about three seconds when its memory test passes. If you see it, wait for the waveform before turning or tapping the encoder. The knob works during the check, but the display can hide your selection.</p>';
+}
+
 function updateStatusCard(){
   if(!updateOutcome)return '';
   const titles={transferring:'Sending firmware…',restarting:'Firmware sent. Waiting for your module.',verified:'Update verified.',restarted:'Your module is back.',failed:'Update not confirmed.'};
   const recovery=updateOutcome.phase==='failed'?`<p>Keep your module connected via USB. If it still does not answer, <a href="bootsel.html#${html(updateOutcome.target.model)}">follow the USB recovery steps ↗</a>.</p>`:'';
-  return card('FIRMWARE UPDATE',titles[updateOutcome.phase],`<p id="update-progress-message" role="status" aria-live="polite">${html(updateOutcome.message)}</p>${recovery}${commissioningGuide()}`);
+  return card('FIRMWARE UPDATE',titles[updateOutcome.phase],`<p id="update-progress-message" role="status" aria-live="polite">${html(updateOutcome.message)}</p>${recovery}${commissioningGuide()}${slofoUpdateGuide()}`);
 }
 function firmwarePrompt(){const r=release(),s=['virtual','bridge','slofo'].includes(device?.model)&&r?BearaminInstall.versionState(device.version,r.version):P.updateState(device,r);return device&&s.enabled&&s.label==='Update'?card('FRESH TRACKS','An update is ready.',`<p>Freshen up your ${html(names[device.model])}, then get back to the racket.</p><a class="button primary" href="install.html?connect=1">Update firmware ↗</a>`):'';}
 function midiPage(){if(device?.model==='slofo')return firmwarePrompt()+card('SLOW COMPANY','Connected. Take your time.', '<p>Use the encoder on your SloFo to set the pace. Open System to check for firmware updates.</p>');if(device?.model==='bridge'){const enabled=bridgePeerThru?.enabled===true,persistence=bridgePeerThru?.result===2?'<p class="micro">This bridge did not provide a MIDI Thru setting.</p>':bridgePeerThru?.result===1?'<p class="micro">Active now. Saving across restarts has not been confirmed.</p>':bridgePeerThru?'<p class="micro">Tucked away in the bridge configuration.</p>':'<p class="micro">Reading bridge settings…</p>';return firmwarePrompt()+card('YOUR FOREST ACCOMPLICE','Connected. Ready to play.', `<p>Your T-Dongle carries MIDI between USB and your wireless peer. Open your DAW, choose the bridge’s MIDI port, and make something move.</p><div class="toggle-field"><label class="toggle"><input id="bridge-peer-thru" type="checkbox" ${enabled?'checked':''} ${busy||!bridgePeerThru||bridgePeerThru.result===2?'disabled':''}><span></span><div>MIDI Thru between BLE peers</div></label></div><p class="micro">Start with it off: wireless MIDI goes only to USB. On also forwards it to the other connected BLE peers. The bridge never returns data to its ingress link and skips another link only when it can positively identify it as the same device. Enable this only when your instruments do not also soft-thru MIDI.</p>${persistence}`);}

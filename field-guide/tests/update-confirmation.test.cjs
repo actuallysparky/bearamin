@@ -31,6 +31,20 @@ for(const model of ['slofo','lite','virtual'])test(model+' reports verified only
   const h=harness({model});await h.run();assert.equal(h.outcome().phase,'verified');assert.equal(h.device().uid,h.target.uid);assert.equal(h.device().version,h.release.version);assert.equal(h.device().build,model==='virtual'?0:h.release.build);assert.ok(h.identityRequests()>0);assert.equal(h.permissions(),0);assert.equal(h.busy(),false);
   assert.ok(h.snapshots.some(s=>s.phase==='restarting'&&!s.device&&/Firmware sent/.test(s.message)));assert.ok(h.messages.at(-1).startsWith('Update verified.'));assert.match(h.card(),/Update verified/);
 });
+test('SloFO check guidance appears only after a verified version change on the same module',async()=>{
+  const h=harness();
+  assert.doesNotMatch(h.card(),/green check/);
+  await h.run();
+  assert.match(h.card(),/green check for about three seconds/);
+  h.device().uid='other';
+  assert.doesNotMatch(h.card(),/green check/);
+  for(const options of [{reinstall:true,transientDisconnect:true},{mode:'wrong-build'},{model:'virtual'},{model:'lite'}]){
+    const other=harness(options);
+    await other.run();
+    assert.doesNotMatch(other.card(),/green check/);
+  }
+});
+
 test('late USB re-enumeration is retried throughout the confirmation window',async()=>{const h=harness({returnAt:32000});await h.run();assert.equal(h.outcome().phase,'verified');assert.ok(h.clock()>=32000);});
 for(const mode of ['absent','wrong-unit','wrong-model','wrong-version','wrong-build'])test(mode+' never produces success after staging commit',async()=>{
   const h=harness({mode});await h.run();assert.equal(h.outcome().phase,'failed');assert.equal(h.device(),null);assert.ok(!h.messages.some(m=>m.startsWith('Update verified.')));assert.ok(!h.sent.includes('update.abort'),'never abort an acknowledged committed update');assert.match(h.card(),/Update not confirmed/);assert.match(h.card(),/bootsel.html#slofo/);assert.equal(h.busy(),false);assert.equal(h.snapshots.at(-1).message,h.outcome().message);
