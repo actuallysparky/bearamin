@@ -1,5 +1,6 @@
 #pragma once
 #include "lite_preview.h"
+#include "lite_sensor_recovery.h"
 #include "lite_update_esp.h"
 #include "lite_update_wire.h"
 #include "lite_commission_esp.h"
@@ -22,21 +23,20 @@ float measuredHz=0;
 #ifdef LITE_ASYNC_SENSOR_EXPERIMENT
 lite_sensor::Handoff<VL53L7CX_ResultsData> sensorHandoff;
 TaskHandle_t sensorReaderTask=nullptr;
-bool sensorReaderAttempted=false;
+bool initializingSensor=false;
 uint32_t sensorResultsDiscarded=0;
 void sensorReader(void*){
   for(;;){
     ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     if(sensorHandoff.state()!=lite_sensor::State::Reading)continue;
     // The main task cannot touch Wire/matrixSensor until complete publishes.
-    const bool ok=matrixSensor.getRangingData(&sensorHandoff.readerData());
+    const bool ok=initializingSensor ? beginSensor(true)
+        : matrixSensor.getRangingData(&sensorHandoff.readerData());
     sensorHandoff.complete(ok,uint64_t(esp_timer_get_time()));
   }
 }
 bool beginSensorReader(){
   if(sensorReaderTask)return true;
-  if(sensorReaderAttempted)return false;
-  sensorReaderAttempted=true;
   const bool ok=xTaskCreatePinnedToCore(sensorReader,"lite-sensor",8192,nullptr,1,&sensorReaderTask,0)==pdPASS;
   LITE_BOOT_NOTE(SensorWorker,ok?8192:0,ok?1:2);
   return ok;
@@ -84,9 +84,17 @@ bool persist(const Settings&s){
   if(preferences.putBytes(key,&r,sizeof(r))!=sizeof(r))return false;
   Record check={};return readRecord(key,check)&&memcmp(&check,&r,sizeof(r))==0;
 }
-void applyConfig(){
+lite_sensor::Recovery sensorRecovery;
+void resetGestureState(){
   auto profile=bearfield::BearCvV1();profile.minimumDepthMm=config.near;profile.playableMaximumMm=config.far;profile.fadeMaximumMm=config.far+1;profile.maximumSourceDepthMm=config.far;profile.presenceHoldMs=config.hold;profile.minimumBlobCells=config.cells;profile.spankMaximumDepthMm=config.spankDepth;profile.spankMinimumApproachMmPerSecond=config.spankSpeed;profile.spankRefractoryMs=config.cooldown;
   fieldProcessor=bearfield::Processor(profile);fieldState=fieldProcessor.target();spankGesture.reset();trajectoryAuthority=bearamin_trajectory::Authority();lastSensorFrameMs=0;
+  trajectoryAxes={};
+  lastCanonical={};
+  matrixDisplayFrame={};
+  sensorRecovery.restartWatch(millis());
+}
+void applyConfig(){
+  resetGestureState();
   setDisplayBrightness(config.displayEnabled?lite::brightnessRaw(config.brightness):0);
   forceSafeOutputs();
 }
@@ -139,7 +147,11 @@ void diagnostics(JsonObject data){
   data["autoRecoveryBootQualified"]=lite_recovery_esp::supervisor.qualified();
 #endif
   data["commissioning"]=lite_commission::name(commissioning::sequence.phase);data["commissioningFailure"]=lite_commission::name(commissioning::sequence.failure);data["imuInitialized"]=imuReady;data["imuGravityReads"]=commissioning::gravityReads;data["imuGravitySamples"]=commissioning::gravitySamples;data["imuCTRL2"]=commissioning::gravityCtrl2;data["imuGravityG2"]=commissioning::gravitySquared;
-  data["sensor"]=sensorReady&&lastSensorFrameMs&&millis()-lastSensorFrameMs<=kSensorStaleMs?"Ready":"Not receiving";data["sensorHz"]=measuredHz;data["sourceFrames"]=frameCount;data["dacReady"]=dacReady;data["outputFault"]=outputFault;data["uptimeMs"]=millis();data["freeHeap"]=ESP.getFreeHeap();data["minimumHeap"]=ESP.getMinFreeHeap();data["usbQueueOverflows"]=usb.events.overflow;data["bleQueueOverflows"]=ble.events.overflow;data["usbTxRetries"]=usb.txFailures;data["bleTxRetries"]=ble.txFailures;data["usbPreviewHz"]=usb.preview.active(millis())?15:0;data["blePreviewHz"]=ble.preview.active(millis())?15:0;data["usbPreviewSent"]=usb.previewSent;data["blePreviewSent"]=ble.previewSent;data["usbPreviewDropped"]=usb.previewDropped;data["blePreviewDropped"]=ble.previewDropped;data["resetReason"]=int(esp_reset_reason());data["pairingOpen"]=lite::pairingOpen(millis(),pairStart.load());
+  data["sensorRecoveryAttempts"]=sensorRecovery.attempts();
+  const bool fresh=sensorReady && lastSensorFrameMs && millis()-lastSensorFrameMs<=kSensorStaleMs;
+  data["sensor"]=sensorRecovery.active() && !commissioning::sequence.active() ? "Retrying"
+      : fresh ? "Ready" : "Not receiving";
+  data["sensorHz"]=measuredHz;data["sourceFrames"]=frameCount;data["dacReady"]=dacReady;data["outputFault"]=outputFault;data["uptimeMs"]=millis();data["freeHeap"]=ESP.getFreeHeap();data["minimumHeap"]=ESP.getMinFreeHeap();data["usbQueueOverflows"]=usb.events.overflow;data["bleQueueOverflows"]=ble.events.overflow;data["usbTxRetries"]=usb.txFailures;data["bleTxRetries"]=ble.txFailures;data["usbPreviewHz"]=usb.preview.active(millis())?15:0;data["blePreviewHz"]=ble.preview.active(millis())?15:0;data["usbPreviewSent"]=usb.previewSent;data["blePreviewSent"]=ble.previewSent;data["usbPreviewDropped"]=usb.previewDropped;data["blePreviewDropped"]=ble.previewDropped;data["resetReason"]=int(esp_reset_reason());data["pairingOpen"]=lite::pairingOpen(millis(),pairStart.load());
 }
 void handle(Endpoint&e,bool isBle){
   JsonDocument request;auto parse=deserializeJson(request,e.decoder.json,DeserializationOption::NestingLimit(8));
@@ -268,27 +280,80 @@ void servicePriorityOutputs(){
 }
 #endif
 void sensorReadFailed(){
-  LITE_BOOT_NOTE(SensorRead,0,2);sensorReady=false;spankGesture.reset();fieldState.spankHeld=false;
-  sensorState=InitializerState::kError;nonDacOutputFault=outputFault=true;forceSafeOutputs();
+  LITE_BOOT_NOTE(SensorRead,0,2);
+  sensorReady=false;
+  sensorState=InitializerState::kError;
+  outputFault=true;
+  sensorRecovery.failed(millis());
+  forceSafeOutputs();
+  usb.prepareUpdate();
+  ble.prepareUpdate();
+  resetGestureState();
 }
+
+void sensorInitialized(bool success){
+  if(!success){
+    sensorRecovery.failed(millis());
+    return;
+  }
+  sensorReady=true;
+  sensorRecovery.initialized(millis());
+}
+
 void readSensor(){
-  if(!sensorReady)return;
+  const bool playing=!commissioning::sequence.active();
+  const uint32_t nowMs=millis();
+  if(!sensorReady && !sensorRecovery.active() && playing){
+    // A commissioned unit may also have missed the sensor at boot.
+    sensorReadFailed();
+  }
+#ifdef LITE_ASYNC_SENSOR_EXPERIMENT
+  const bool asynchronous=playing;
+  if(asynchronous && initializingSensor){
+    if(sensorHandoff.busy())return;
+    const bool success=sensorHandoff.state()==lite_sensor::State::Ready;
+    sensorHandoff.release();
+    initializingSensor=false;
+    sensorInitialized(success);
+    return;
+  }
+#endif
+  if(!sensorReady){
+    if(!playing || !sensorRecovery.retryDue(nowMs))return;
+#ifdef LITE_ASYNC_SENSOR_EXPERIMENT
+    // A timed-out read still owns Wire until the worker completes.
+    if(sensorHandoff.busy())return;
+    sensorHandoff.release();
+    if(!beginSensorReader()){sensorRecovery.failed(nowMs);return;}
+    sensorRecovery.attempting();
+    initializingSensor=true;
+    if(sensorHandoff.request(esp_timer_get_time()))xTaskNotifyGive(sensorReaderTask);
+    else {initializingSensor=false;sensorRecovery.failed(nowMs);}
+#else
+    sensorRecovery.attempting();
+    sensorInitialized(beginSensor(true));
+#endif
+    return;
+  }
+  if(playing && sensorRecovery.stale(nowMs,kSensorStaleMs)){
+    sensorReadFailed();
+    return;
+  }
   const VL53L7CX_ResultsData*results=&matrixResults;
   uint64_t capturedUs=0;
 #ifdef LITE_ASYNC_SENSOR_EXPERIMENT
-  const bool asynchronous=!commissioning::sequence.active();
   if(asynchronous){
     if(!beginSensorReader()){sensorReadFailed();return;}
     const auto state=sensorHandoff.state();
     if(state==lite_sensor::State::Reading)return;
-    if(state==lite_sensor::State::Failed){sensorReadFailed();return;}
+    if(state==lite_sensor::State::Failed){sensorHandoff.release();sensorReadFailed();return;}
     if(state==lite_sensor::State::Idle){
       if(matrixSensor.isDataReady()&&sensorHandoff.request(esp_timer_get_time()))xTaskNotifyGive(sensorReaderTask);
       return;
     }
     // A completed pre-update frame must never freshen the source on abort.
     if(!sensorHandoff.fresh(esp_timer_get_time(),uint64_t(kSensorStaleMs)*1000)){
-      ++sensorResultsDiscarded;sensorHandoff.release();return;
+      ++sensorResultsDiscarded;sensorHandoff.release();sensorReadFailed();return;
     }
     results=&sensorHandoff.result();capturedUs=sensorHandoff.completedUs();
 #ifdef LITE_TIMING_EXPERIMENT
@@ -303,6 +368,13 @@ void readSensor(){
 #endif
     if(!matrixSensor.getRangingData(&matrixResults)){sensorReadFailed();return;}
     capturedUs=esp_timer_get_time();
+  }
+  const uint32_t frameMs=millis();
+  if(!sensorRecovery.frame(frameMs,kSensorStaleMs)){
+#ifdef LITE_ASYNC_SENSOR_EXPERIMENT
+    if(asynchronous)sensorHandoff.release();
+#endif
+    return;
   }
   bearfield::DepthFrame8x8 raw={};raw.sequence=++sourceSequence;raw.capturedUs=capturedUs;
   for(int i=0;i<64;++i){int16_t d=results->distance_mm[i];raw.distanceMm[i]=d>0?d:0;uint8_t status=results->target_status[i];if((status==5||status==9)&&d>0&&d<=2000)raw.validMask|=UINT64_C(1)<<i;}
@@ -321,7 +393,16 @@ void readSensor(){
   chaosInfluence=(float(fieldState.xNorm12)-2048)/4095+(float(fieldState.yNorm12)-2048)/8190;
   uint16_t target[]={fieldState.xNorm12,fieldState.yNorm12,fieldState.zNorm12,fieldState.pitchNorm12,fieldState.rollNorm12};
   uint32_t now=millis();uint16_t tau=bearcv::trajectoryTauMs(bearcv::normalizedKnob(readPerformanceKnob(kSlewAdcPin)));
-  if(!trajectoryAuthority.publishTarget(target,now,tau)){LITE_BOOT_NOTE(TargetPublish, 0, 2);nonDacOutputFault=outputFault=true;forceSafeOutputs();return;}
+  if(!trajectoryAuthority.publishTarget(target,now,tau)){
+    LITE_BOOT_NOTE(TargetPublish, 0, 2);
+    nonDacOutputFault=outputFault=true;
+    forceSafeOutputs();
+    return;
+  }
+  if(sensorState==InitializerState::kError && !sensorRecovery.active()){
+    sensorState=InitializerState::kReady;
+    outputFault=!dacReady||nonDacOutputFault;
+  }
 #ifdef LITE_ASYNC_SENSOR_EXPERIMENT
   // Age is measured from acquisition, never from delayed result consumption.
   lastSensorFrameMs=asynchronous?uint32_t(raw.capturedUs/1000):now;
@@ -423,7 +504,7 @@ void loop(){
 #ifdef LITE_CV250_EXPERIMENT
   if(midiUpdater.active||commissioning::sequence.active())pausePerformanceSchedules();
 #endif
-  if(!midiUpdater.active){if(!dacReady&&now-lastDacRecoveryMs>=bearcv_boot::kRetryMs){lastDacRecoveryMs=now;DacProvisionStatus status=DacProvisionStatus::kAddressVerifyFailed;dacReady=beginDacs(&status);LITE_BOOT_NOTE(Dac, status, dacReady?1:2);if(dacReady)outputFault=nonDacOutputFault||!sensorReady;Serial.printf("DAC recovery: %s\n",dacProvisionStatusText(status));}
+  if(!midiUpdater.active){if(!dacReady&&now-lastDacRecoveryMs>=bearcv_boot::kRetryMs){lastDacRecoveryMs=now;DacProvisionStatus status=DacProvisionStatus::kAddressVerifyFailed;dacReady=beginDacs(&status);LITE_BOOT_NOTE(Dac, status, dacReady?1:2);if(dacReady)outputFault=nonDacOutputFault||!sensorReady||sensorRecovery.active();Serial.printf("DAC recovery: %s\n",dacProvisionStatusText(status));}
 #ifdef LITE_CV_PRIORITY_EXPERIMENT
   servicePriorityOutputs();
 #endif
@@ -431,11 +512,11 @@ void loop(){
   // Reader requests originate only in readSensor. While Reading, even the
   // main-task pin remap/IMU poll must wait; no mutex is held across CV service.
   if(!sensorHandoff.busy()){
-    if(!commissioning::sequence.active())pollChaosImu(now);
+    if(!commissioning::sequence.active()&&!sensorRecovery.active())pollChaosImu(now);
     Wire.setTimeOut(20);
   }
 #else
-  if(!commissioning::sequence.active())pollChaosImu(now);Wire.setTimeOut(20);
+  if(!commissioning::sequence.active()&&!sensorRecovery.active())pollChaosImu(now);Wire.setTimeOut(20);
 #endif
   readSensor();if(commissioning::sequence.active()){commissioning::tick(millis());if(!commissioning::sequence.active()){applyConfig();chaosUnlock.begin(millis());}}else {
     serviceOutputs(esp_timer_get_time());

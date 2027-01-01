@@ -601,9 +601,14 @@ bool beginDacs(DacProvisionStatus *provisionStatus) {
   return true;
 }
 
-bool beginSensor() {
+bool beginSensor(bool recovering = false) {
   pinMode(kSensorInterruptPin, INPUT_PULLUP);
   pinMode(kSensorLprPin, OUTPUT);
+  if (recovering) {
+    // Reset the communications interface with the bus exclusively owned.
+    digitalWrite(kSensorLprPin, LOW);
+    delay(10);
+  }
   digitalWrite(kSensorLprPin, HIGH);
   Wire.end();
   Wire.begin(kSensorSdaPin, kSensorSclPin, 400000);
@@ -612,7 +617,7 @@ bool beginSensor() {
   return LITE_BOOT_STEP(SensorBegin, bearcv::initializeSensorBounded(
          [](){return matrixSensor.begin(0x29, &Wire, 400000);},
          [](){
-           forceSafeOutputs();Wire.end();
+           Wire.end();
            // LPn disables communications; this is not a sensor power reset.
            digitalWrite(kSensorLprPin, LOW);delay(10);
            digitalWrite(kSensorLprPin, HIGH);
@@ -874,8 +879,7 @@ void setup() {
                           : "MCP4728 initialization: safe failure");
   sensorReady = beginSensor();
   sensorState = sensorReady ? InitializerState::kReady : InitializerState::kError;
-  nonDacOutputFault = !sensorReady;
-  outputFault = !dacReady || nonDacOutputFault;
+  outputFault = !dacReady || !sensorReady || nonDacOutputFault;
   if (outputFault) forceSafeOutputs();
   LITE_BOOT_NOTE(HardwareDone, uint32_t(dacReady)|(uint32_t(sensorReady)<<1)|(uint32_t(outputFault)<<2), outputFault?2:1);
   updateDisplay(false);

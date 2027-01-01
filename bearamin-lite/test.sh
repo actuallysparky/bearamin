@@ -15,7 +15,7 @@ for test in update update_wire commission; do
   "$TEST_BUILD/lite_${test}"
 done
 
-for test in ble_codec ble_admission release_profile cv_priority cv_schedule dac_clock sensor_handoff; do
+for test in ble_codec ble_admission release_profile cv_priority cv_schedule dac_clock sensor_handoff sensor_recovery; do
   "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -I"$ROOT/third_party/ArduinoJson/src" "$ROOT/tests/test_lite_${test}.cpp" -o "$TEST_BUILD/lite_${test}"
   "$TEST_BUILD/lite_${test}"
 done
