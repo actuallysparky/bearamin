@@ -28,9 +28,11 @@ class Detector {
   bool update(bool confident, uint16_t depthMm, uint32_t nowMs,
               uint16_t maximumDepthMm=150, float minimumApproach=250,
               uint16_t refractoryMs=300) {
+    // Only a real release starts a cooldown. Retire it even while idle.
+    if (cooldownMs_ && nowMs - releasedAtMs_ >= cooldownMs_) cooldownMs_ = 0;
     if (!confident) {
       if (gate_) {
-        if (lastConfidentMs_ == 0 || nowMs - lastConfidentMs_ >= kSpankTrackingLossMs) {
+        if (nowMs - lastConfidentMs_ >= kSpankTrackingLossMs) {
           release(nowMs, refractoryMs);
         }
       } else {
@@ -48,7 +50,7 @@ class Detector {
       }
       return gate_;
     }
-    if (static_cast<int32_t>(nowMs - refractoryUntilMs_) < 0) {
+    if (cooldownMs_) {
       clearTracking();
       return false;
     }
@@ -64,16 +66,15 @@ class Detector {
     append(depthMm, nowMs);
     if (historyCount_ < 3 ||
         historyMs_[2] - historyMs_[0] > kSpankMaximumVelocityWindowMs) return false;
-    const float t0 = static_cast<float>(historyMs_[0]);
     float meanT = 0.0f, meanDepth = 0.0f;
     for (uint8_t i = 0; i < 3; ++i) {
-      meanT += static_cast<float>(historyMs_[i]) - t0;
+      meanT += static_cast<float>(historyMs_[i] - historyMs_[0]);
       meanDepth += historyDepthMm_[i];
     }
     meanT /= 3.0f; meanDepth /= 3.0f;
     float numerator = 0.0f, denominator = 0.0f;
     for (uint8_t i = 0; i < 3; ++i) {
-      const float t = static_cast<float>(historyMs_[i]) - t0;
+      const float t = static_cast<float>(historyMs_[i] - historyMs_[0]);
       numerator += (t - meanT) * (static_cast<float>(historyDepthMm_[i]) - meanDepth);
       denominator += (t - meanT) * (t - meanT);
     }
@@ -134,7 +135,8 @@ class Detector {
   void clearTracking() { historyCount_ = armedFrames_ = 0; }
   void release(uint32_t nowMs, uint16_t refractoryMs) {
     gate_ = false;
-    refractoryUntilMs_ = nowMs + refractoryMs;
+    releasedAtMs_ = nowMs;
+    cooldownMs_ = refractoryMs;
     closestDepthMm_ = releaseFrames_ = 0;
     clearTracking();
   }
@@ -144,6 +146,7 @@ class Detector {
   bool gate_ = false;
   uint16_t closestDepthMm_ = 0;
   uint8_t releaseFrames_ = 0;
-  uint32_t lastConfidentMs_ = 0, refractoryUntilMs_ = 0;
+  uint32_t lastConfidentMs_ = 0, releasedAtMs_ = 0;
+  uint16_t cooldownMs_ = 0;
 };
 } // namespace bearcv_spank

@@ -24,7 +24,29 @@ bearfield::ProcessedFieldState sample(const Settings& settings, unsigned mm) {
   for (unsigned i=0;i<30;++i) field=processor.process(bearcv_spank::playable(frame,settings.near,settings.far),1000000+i*66667);
   return field;
 }
+static void testStrikeClock() {
+  for (uint32_t start : {1000u, 0x80000000u, 3000000000u, 0xffffff00u, 0xfffffe00u}) {
+    bearcv_spank::Detector detector;
+    auto strike = [&](uint32_t time) {
+      for (int depth : {450, 420, 390, 340, 280, 220, 150, 120}) {
+        detector.update(true, depth, time);
+        time += 67;
+      }
+      return detector.gate();
+    };
+    assert(strike(start));
+    const uint32_t release = start + 8 * 67;
+    detector.update(true, 250, release - 1);
+    assert(!detector.update(true, 250, release));
+    assert(!detector.update(true, 250, release + 299));
+    assert(strike(release + 300));
+    detector.reset();
+    assert(strike(start));
+  }
+}
+
 int main(int argc,char** argv) {
+  testStrikeClock();
   Settings settings;settings.smoothing=0;
   auto profile=virtual_editor::feelProfile(settings);
   assert(profile.minimumDepthMm==60 && profile.playableMaximumMm==600);

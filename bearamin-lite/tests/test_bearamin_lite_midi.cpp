@@ -131,7 +131,30 @@ void testMidiRange(){
   doc.remove("midiFollowsRange");assert(lite::readSettings(doc.as<JsonObjectConst>(),decoded)&&!decoded.midiFollowsRange);
   doc["midiFollowsRange"]=1;assert(!lite::readSettings(doc.as<JsonObjectConst>(),decoded));
 }
-int main(){testPreview();testMidiRange();
+static void testStrikeClock() {
+  for (uint32_t start : {1000u, 0x80000000u, 3000000000u, 0xffffff00u, 0xfffffe00u}) {
+    bearcv_spank::Detector detector;
+    auto strike = [&](uint32_t time) {
+      for (int depth : {450, 420, 390, 340, 280, 220, 150, 120}) {
+        detector.update(true, depth, time);
+        time += 67;
+      }
+      return detector.gate();
+    };
+    assert(strike(start));
+    const uint32_t release = start + 8 * 67;
+    detector.update(true, 250, release - 1);
+    assert(!detector.update(true, 250, release));
+    assert(!detector.update(true, 250, release + 299));
+    assert(strike(release + 300));
+    detector.reset();
+    assert(strike(start));
+  }
+}
+
+int main(){
+  testStrikeClock();
+  testPreview();testMidiRange();
   JsonDocument settings;lite::Settings s;lite::writeSettings(settings.to<JsonObject>(),s);lite::Settings decoded;assert(lite::readSettings(settings.as<JsonObjectConst>(),decoded));assert(settings.size()==28);assert(decoded.channel==1&&decoded.rotation==180&&decoded.brightness==50);settings["channel"]=7;settings["curveX"]="steep";settings["rotation"]="90";assert(lite::readSettings(settings.as<JsonObjectConst>(),decoded)&&decoded.channel==7&&decoded.curveX==2&&decoded.rotation==90);settings["channel"]="1";assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["channel"]=1;settings["mirror"]=1;assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["mirror"]=false;settings["rotation"]="90oops";assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));settings["rotation"]=90;settings["extra"]=true;assert(!lite::readSettings(settings.as<JsonObjectConst>(),decoded));
 assert(lite::valid(s));assert(lite::brightnessRaw(50)==16&&lite::brightnessRaw(100)==32&&lite::brightnessRaw(0)==0);
   for(int ch=1;ch<=16;++ch){s.channel=ch;assert(lite::valid(s));}s.channel=17;assert(!lite::valid(s));s=lite::Settings();s.ccY=s.ccX;assert(!lite::valid(s));s=lite::Settings();s.near=s.far;assert(!lite::valid(s));
