@@ -26,6 +26,7 @@ constexpr uint kSda = 12, kScl = 9, kLpn = 14, kInt = 13;
 constexpr uint32_t kStatusUs = 1000000;
 VL53L7CX_Configuration sensor{};
 VL53L7CX_ResultsData result{};
+bearcv_spank::Detector spankGesture;
 bearfield::Processor processor(bearfield::BearCvV1());
 char line[1024];
 uint32_t bootId = 0, sequence = 0;
@@ -35,6 +36,7 @@ bearamin_safety::SensorHealth health;
 bearamin_safety::MidiOutput midiOutput;
 #include "editor_runtime.h"
 void applyEditorConfig() {
+ spankGesture.reset();
  processor=bearfield::Processor(virtual_editor::feelProfile(config));
  const uint8_t cc[]={uint8_t(config.ccX),uint8_t(config.ccY),uint8_t(config.ccZ),uint8_t(config.ccPresence)};midiOutput.configure(config.channel-1,cc,config.note);noteHeld=false;
 }
@@ -67,6 +69,7 @@ bool beginSensor() {
       vl53l7cx_set_integration_time_ms(&sensor, 10) ||
       vl53l7cx_start_ranging(&sensor)) return false;
   processor.reset();
+  spankGesture.reset();
   return true;
 }
 void publishFrame() {
@@ -81,8 +84,9 @@ void publishFrame() {
       depth.validMask |= uint64_t{1} << i;
     }
   }
-  auto canonical = virtual_editor::orient(depth, config);
-  const auto field = processor.process(canonical, captured);
+  const auto canonical = bearcv_spank::playable(virtual_editor::orient(depth, config),
+                                                config.near, config.far);
+  const auto field = virtual_editor::processGesture(processor, spankGesture, canonical, config, captured);
   const auto gesture = virtual_editor::gesture(field, config);
   serial(bearamin_virtual::frameLine(line, sizeof(line), bootId, sequence++, captured,
                                    result.distance_mm, result.target_status, &gesture));
@@ -96,6 +100,7 @@ void sensorFault() {
   previewPending=false;
   if(editorIsPreview&&!editorOffset){editorLength=0;editorIsPreview=false;}
   processor.reset();
+  spankGesture.reset();
   noteHeld = false;
   midiOutput.silence();
   status(true);

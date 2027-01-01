@@ -24,6 +24,17 @@
     if(!device)return {label:'Update',enabled:false,message:'Connect to check your firmware.'};
     if(!release)return {label:'Update',enabled:false,message:'No firmware release is available yet.'};
     if(!Number.isSafeInteger(device.build)||!Number.isSafeInteger(release.build))return {label:'Update',enabled:false,message:'Firmware version could not be verified.'};
+    // Experimental identities include a suffix. Compare their numeric prefix
+    // just as the device does when deciding whether to accept the upgrade.
+    const parts = value => /^(\d+\.\d+\.\d+\.\d+)/.exec(value)?.[1].split('.').map(Number);
+    const current = parts(device.version), latest = parts(release.version);
+    if (current && latest) {
+      const index = current.findIndex((value, i) => value !== latest[i]);
+      const order = index === -1 ? 0 : Math.sign(latest[index] - current[index]);
+      if (order !== Math.sign(release.build - device.build)) {
+        return {label:'Update',enabled:false,message:'Firmware version and build disagree. Check the release before updating.'};
+      }
+    }
     if(device.build>release.build)return {label:'Update',enabled:false,message:'Your device has newer firmware than the website.'};
     if(device.build===release.build){if(device.digest!==release.imageSha256)return {label:'Update',enabled:false,message:'This version does not match the published release.'};return {label:'Re-install',enabled:true,message:'Your module is up to date.'};}
     return {label:'Update',enabled:true,message:'New firmware is ready for your module.'};

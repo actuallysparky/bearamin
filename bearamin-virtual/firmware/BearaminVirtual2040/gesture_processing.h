@@ -1,6 +1,7 @@
 #pragma once
 #include <bearfield/bearfield.h>
 #include "editor_contract.h"
+#include "../common/bearcv_spank.h"
 #include "../common/bearamin_virtual_wire.h"
 
 namespace virtual_editor {
@@ -8,8 +9,8 @@ inline bearfield::FeelProfile feelProfile(const Settings& settings) {
   auto profile = bearfield::BearCvV1();
   profile.minimumDepthMm = settings.near;
   profile.playableMaximumMm = settings.far;
-  profile.fadeMaximumMm = settings.far + 150;
-  profile.maximumSourceDepthMm = settings.far + 150;
+  profile.fadeMaximumMm = settings.far + 1;
+  profile.maximumSourceDepthMm = settings.far;
   profile.presenceHoldMs = settings.hold;
   profile.minimumBlobCells = settings.cells;
   profile.spankMaximumDepthMm = settings.spankDepth;
@@ -25,6 +26,15 @@ inline bearfield::DepthFrame8x8 orient(const bearfield::DepthFrame8x8& raw,
   mount.rawToCanonical.rotation = static_cast<bearfield::QuarterTurns>(settings.rotation / 90);
   mount.rawToCanonical.mirrorX = settings.mirror;
   return bearfield::orientFrame(raw, mount);
+}
+
+inline bearfield::ProcessedFieldState processGesture(
+    bearfield::Processor& processor, bearcv_spank::Detector& detector,
+    const bearfield::DepthFrame8x8& canonical, const Settings& settings, uint64_t capturedUs) {
+  auto field = processor.process(canonical, capturedUs);
+  detector.apply(canonical, field, capturedUs / 1000, settings.spankDepth,
+                 settings.spankSpeed, settings.cooldown, settings.cells);
+  return field;
 }
 
 inline bearamin_virtual::Gesture gesture(const bearfield::ProcessedFieldState& field,

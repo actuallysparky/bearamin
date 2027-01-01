@@ -76,4 +76,32 @@ inline SixCvCodes targetCodes(bool present,
   };
 }
 
-}  // namespace bearcv
+// Keep fractional codes between services so slow slews reach their endpoints.
+class CvSlew {
+ public:
+  void reset() {
+    values_[0] = values_[1] = values_[2] = 0;
+    values_[3] = values_[4] = values_[5] = kBipolarZeroCode;
+    previousUs_ = 0;
+  }
+
+  SixCvCodes step(const SixCvCodes& target, uint64_t nowUs, uint16_t tauMs) {
+    const float alpha = previousUs_ && tauMs
+        ? -std::expm1(-float(nowUs - previousUs_) / (1000.f * tauMs)) : 1.f;
+    previousUs_ = nowUs;
+    const uint16_t codes[] = {target.xUnipolar, target.yUnipolar, target.zUnipolar,
+                              target.xBipolar, target.yBipolar, target.zBipolar};
+    uint16_t result[6];
+    for (unsigned i = 0; i < 6; ++i) {
+      values_[i] += alpha * (codes[i] - values_[i]);
+      result[i] = uint16_t(std::lround(values_[i]));
+    }
+    return {result[0], result[1], result[2], result[3], result[4], result[5]};
+  }
+
+ private:
+  float values_[6] = {};
+  uint64_t previousUs_ = 0;
+};
+
+} // namespace bearcv

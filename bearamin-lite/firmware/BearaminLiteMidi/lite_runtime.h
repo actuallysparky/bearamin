@@ -85,7 +85,7 @@ bool persist(const Settings&s){
   Record check={};return readRecord(key,check)&&memcmp(&check,&r,sizeof(r))==0;
 }
 void applyConfig(){
-  auto profile=bearfield::BearCvV1();profile.minimumDepthMm=config.near;profile.playableMaximumMm=config.far;profile.fadeMaximumMm=config.far+150;profile.maximumSourceDepthMm=config.far+150;profile.presenceHoldMs=config.hold;profile.minimumBlobCells=config.cells;profile.spankMaximumDepthMm=config.spankDepth;profile.spankMinimumApproachMmPerSecond=config.spankSpeed;profile.spankRefractoryMs=config.cooldown;
+  auto profile=bearfield::BearCvV1();profile.minimumDepthMm=config.near;profile.playableMaximumMm=config.far;profile.fadeMaximumMm=config.far+1;profile.maximumSourceDepthMm=config.far;profile.presenceHoldMs=config.hold;profile.minimumBlobCells=config.cells;profile.spankMaximumDepthMm=config.spankDepth;profile.spankMinimumApproachMmPerSecond=config.spankSpeed;profile.spankRefractoryMs=config.cooldown;
   fieldProcessor=bearfield::Processor(profile);fieldState=fieldProcessor.target();spankGesture.reset();trajectoryAuthority=bearamin_trajectory::Authority();lastSensorFrameMs=0;
   setDisplayBrightness(config.displayEnabled?lite::brightnessRaw(config.brightness):0);
   forceSafeOutputs();
@@ -153,7 +153,7 @@ void handle(Endpoint&e,bool isBle){
     else if(!strcmp(op,"update.begin")){
       lite_update::Claim c{};bool parsed=lite_update::parseBegin(request["data"].as<JsonObjectConst>(),c);
       if(!parsed||!midiUpdater.valid(c,LITE_VERSION))error(reply,"Unsupported firmware target, version or size.");
-      else {usb.events.clear();ble.events.clear();releasePerformance(usb);releasePerformance(ble);resetAfterMs=0;usb.preview={};ble.preview={};forceSafeOutputs();if(!dacReady||!writeCvCodes(currentCodes))error(reply,"Safe outputs could not be confirmed; use USB hardware recovery.");else if(!midiUpdater.begin(c,LITE_VERSION,millis()))error(reply,"Could not start update.");else {data["offset"]=0;data["chunkSize"]=256;}}
+      else {usb.prepareUpdate();ble.prepareUpdate();resetAfterMs=0;usb.preview={};ble.preview={};forceSafeOutputs();if(!dacReady||!writeCvCodes(currentCodes))error(reply,"Safe outputs could not be confirmed; use USB hardware recovery.");else if(!midiUpdater.begin(c,LITE_VERSION,millis()))error(reply,"Could not start update.");else {data["offset"]=0;data["chunkSize"]=256;}}
     }else if(!strcmp(op,"update.chunk")){
       uint8_t bytes[256];uint32_t offset=0,sequence=0,n=0;bool ok=lite_update::parseChunk(request["data"].as<JsonObjectConst>(),offset,sequence,bytes,n);
       if(!ok||!midiUpdater.chunk(offset,sequence,bytes,n,millis()))error(reply,"Invalid update chunk; restart the update.");else {data["offset"]=midiUpdater.offset;data["sequence"]=sequence;}
@@ -310,7 +310,14 @@ void readSensor(){
   if(asynchronous)sensorHandoff.release();
 #endif
   bearfield::SensorMountConfig mount=kSensorMount;mount.rawToCanonical.rotation=static_cast<bearfield::QuarterTurns>(config.rotation/90);mount.rawToCanonical.mirrorX=config.mirror;
-  lastCanonical=bearfield::orientFrame(raw,mount);matrixDisplayFrame=lastCanonical;fieldProcessor.process(lastCanonical,raw.capturedUs);fieldState=fieldProcessor.target();updateSpankGesture(lastCanonical,millis(),config.spankDepth,config.spankSpeed,config.cooldown,config.cells);++frameCount;
+  lastCanonical=bearfield::orientFrame(raw,mount);
+  matrixDisplayFrame=lastCanonical;
+  lastCanonical=bearcv_spank::playable(lastCanonical,config.near,config.far);
+  fieldProcessor.process(lastCanonical,raw.capturedUs);
+  fieldState=fieldProcessor.target();
+  spankGesture.apply(lastCanonical,fieldState,millis(),config.spankDepth,config.spankSpeed,
+                     config.cooldown,config.cells);
+  ++frameCount;
   chaosInfluence=(float(fieldState.xNorm12)-2048)/4095+(float(fieldState.yNorm12)-2048)/8190;
   uint16_t target[]={fieldState.xNorm12,fieldState.yNorm12,fieldState.zNorm12,fieldState.pitchNorm12,fieldState.rollNorm12};
   uint32_t now=millis();uint16_t tau=bearcv::trajectoryTauMs(bearcv::normalizedKnob(readPerformanceKnob(kSlewAdcPin)));
@@ -354,6 +361,7 @@ void preview(Endpoint&e){
   if(e.panic||e.events.size())return;
   JsonDocument doc;doc["op"]="field";doc["uid"]=uid;auto data=doc["data"].to<JsonObject>();auto cells=data["mm"].to<JsonArray>();
   for(int i=0;i<64;++i){if(lastCanonical.validMask&(UINT64_C(1)<<i))cells.add(lastCanonical.distanceMm[i]);else cells.add(nullptr);}
+  data["near"]=config.near;data["far"]=config.far;
   data["seq"]=lastCanonical.sequence;data["captureUs"]=lastCanonical.capturedUs;
   data["x"]=e.axes[0];data["y"]=e.axes[1];data["z"]=e.axes[2];data["presence"]=e.presence;data["spank"]=e.noteHeld;queueReply(e,doc);
   if(e.length){e.replyIsPreview=true;e.previewSequence=lastCanonical.sequence;e.preview.mark(lastCanonical.sequence);}
@@ -443,7 +451,9 @@ void loop(){
   uint32_t epoch=bleEpoch.load();bool bleReady=bleSecure.load()&&bleSubscribed.load();if(ble.epoch!=epoch||bleReady!=ble.ready){ble.clear();ble.ready=bleReady;ble.epoch=epoch;ble.panic=bleReady;}
   if(!midiUpdater.active&&!commissioning::sequence.active()){samplePerformance(usb);samplePerformance(ble);}
   bool due=now-lastMidiMs>=1000u/config.rate;if(due)lastMidiMs=now;
-  transmit(usb,false,due&&!midiUpdater.active);transmit(ble,true,due&&!midiUpdater.active);
+  const bool sendAxes = due && lite::performanceEnabled(midiUpdater.active, commissioning::sequence.active());
+  transmit(usb, false, sendAxes);
+  transmit(ble, true, sendAxes);
   receiveUsb();receiveBle();const uint32_t rxNow=millis();usb.decoder.expire(rxNow);ble.decoder.expire(rxNow);
   if(!midiUpdater.active&&!commissioning::sequence.active()){preview(usb);preview(ble);}
   static bool wasOpen=true;bool open=lite::pairingOpen(now,pairStart.load());if(open!=wasOpen){wasOpen=open;advDirty=true;}if(server&&advDirty.exchange(false))advertise();

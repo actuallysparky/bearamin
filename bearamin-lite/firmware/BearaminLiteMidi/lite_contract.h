@@ -110,6 +110,17 @@ struct PerformanceState {
   uint32_t txFailures=0;uint16_t panicMask=0;uint8_t panicCc[16]={23,23,23,23,23,23,23,23,23,23,23,23,23,23,23,23};
   void capturePanic(Event v){uint8_t ch=v.status&15;panicMask|=uint16_t(1u<<ch);if((v.status&0xf0)==0xb0)panicCc[ch]=v.a;}
   bool push(Event v){if(events.push(v))return true;while(events.front()){capturePanic(*events.front());events.pop();}capturePanic(v);panic=true;noteHeld=presence=false;return false;}
+  void prepareUpdate() {
+    // Keep queued releases, including those for a previous mapping. Drop
+    // unsent onsets before silencing any notes that are still logically held.
+    const unsigned count = events.size();
+    for (unsigned i = 0; i < count; ++i) {
+      const Event event = *events.front();
+      events.pop();
+      if (event.b == 0) events.push(event);
+    }
+    release();
+  }
   void release(){if(noteHeld)push({uint8_t(0x80|(channel-1)),note,0});if(presence)push({uint8_t(0xb0|(channel-1)),presenceCc,0});noteHeld=presence=false;for(auto&v:sent)v=255;}
   void sample(const Settings&s,bool healthy,bool detected,bool spank,const uint16_t*norm,float range=1.0f){
     if(!ready)return;

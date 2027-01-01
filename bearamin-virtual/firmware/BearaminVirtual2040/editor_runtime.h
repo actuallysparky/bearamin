@@ -1,5 +1,6 @@
 #pragma once
 #include "editor_settings_json.h"
+#include "gesture_processing.h"
 #include "hardware/flash.h"
 #include "hardware/sync.h"
 #include "pico/unique_id.h"
@@ -76,7 +77,7 @@ void editorHandle(){
    if(!editorSaving){editorSaving=true;midiOutput.silence();}
    if(!midiOutput.quiet()){editorPending=true;return;}
    if(!editorPersist(next))editorError(reply,"Settings could not be saved.");
-   else {config=next;++editorRevision;editorApply=true;data["revision"]=editorRevision;}
+   else {previewPending=false;config=next;++editorRevision;editorApply=true;data["revision"]=editorRevision;}
    editorSaving=false;
   }
  }else if(!strcmp(op,"diagnostics.read")){data["sensor"]=health.ready?"Ready":"Not receiving";data["sensorHz"]=health.ready?15:0;data["sourceFrames"]=editorFrames;data["previewHz"]=previewCadence.active(uint32_t(time_us_64()/1000))?previewCadence.hz():0;data["previewSent"]=previewSent;data["previewDropped"]=previewDropped;data["uptimeMs"]=uint32_t(time_us_64()/1000);data["rejectedMessages"]=editorDecoder.rejected;data["parseErrors"]=editorParseErrors;data["updateOffset"]=midiUpdater.offset;auto counters=data["inputPackets"].to<JsonArray>();for(auto n:editorCin)counters.add(n);}
@@ -102,7 +103,16 @@ void editorFlushPreview(){
  a["seq"]=previewDepth.sequence;a["captureUs"]=previewDepth.capturedUs;
  a["near"]=config.near;a["far"]=config.far;
  auto mm=a["mm"].to<JsonArray>();for(unsigned i=0;i<64;++i){if((previewDepth.validMask>>i)&1)mm.add(previewDepth.distanceMm[i]);else mm.add(nullptr);}
- a["x"]=virtual_editor::mapAxis(previewField.xNorm12,config.curveX,config.invertX);a["y"]=virtual_editor::mapAxis(previewField.yNorm12,config.curveY,config.invertY);a["z"]=virtual_editor::mapAxis(previewField.zNorm12,config.curveZ,config.invertZ);a["presence"]=previewField.present;a["spank"]=previewField.spankHeld;editorQueue(d,true);
+ bool held = false;
+ virtual_editor::performanceMidi(previewField, config, held, [&](uint8_t status, uint8_t cc, uint8_t value) {
+   if ((status & 0xf0) != 0xb0) return;
+   if (cc == config.ccX) a["x"] = value;
+   if (cc == config.ccY) a["y"] = value;
+   if (cc == config.ccZ) a["z"] = value;
+ });
+ a["presence"] = previewField.present && config.presenceEnabled;
+ a["spank"] = held;
+ editorQueue(d,true);
 }
 bool editorSend(){
  for(unsigned i=0;i<16&&editorLength;++i){size_t n=std::min<size_t>(3,editorLength-editorOffset);uint8_t p[4]={uint8_t(editorOffset+n==editorLength?4+n:4),0,0,0};memcpy(p+1,editorWire+editorOffset,n);if(!tud_midi_packet_write(p))return true;editorOffset+=n;if(editorOffset==editorLength){if(editorIsPreview)++previewSent;editorIsPreview=false;editorLength=editorOffset=0;}}return editorLength!=0;

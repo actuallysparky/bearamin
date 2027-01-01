@@ -8,7 +8,7 @@ OUT="${LITE_OUTPUT_DIR:-$ROOT/_local/latest-roms/bearamin-lite-midi}"
 mkdir -p "$BUILD" "$OUT"
 FQBN='esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,PSRAM=enabled,FlashSize=4M,PartitionScheme=default'
 BUILD_ID="${LITE_BUILD_ID:-$(date -u +%s)}"
-VERSION="${LITE_VERSION:-0.2.1.26}"
+VERSION="${LITE_VERSION:-0.2.1.27}"
 [[ "$BUILD_ID" =~ ^[0-9]+$ && "$VERSION" =~ ^[a-zA-Z0-9.+-]+$ ]] || exit 2
 arduino-cli --config-dir "$CACHE/data" core list --format json > "$BUILD/core.json"
 arduino-cli --config-dir "$CACHE/data" lib list --format json > "$BUILD/libraries.json"

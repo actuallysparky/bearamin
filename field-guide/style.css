@@ -10,3 +10,14 @@
 .field-label,.toggle-field,.mapping-control{display:flex;align-items:center;gap:8px}.field-label{justify-content:space-between;margin-bottom:8px}.field-label label{margin:0}.toggle-field .toggle{flex:1}.mapping-control{min-width:0}.mapping-control>input[type=number],.mapping-control>select{min-width:0;width:100%;flex:1}.help-button{flex:0 0 24px;width:24px;height:24px;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--panel);color:var(--lime);cursor:help;font: bold 14px Arial}.help-button:hover,.help-button:focus-visible{outline:2px solid var(--lime);outline-offset:2px}.help-copy{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.setting-tooltip{position:fixed;z-index:1000;width:280px;max-width:calc(100vw - 24px);padding:14px 16px;background:var(--panel);color:var(--cream);border:1px solid var(--lime);border-radius:12px;box-shadow:0 8px 28px #0009;font:14px/1.5 Arial;pointer-events:none}.setting-tooltip[hidden]{display:none}@media(max-width:600px){.mapping-control{gap:4px;flex-wrap:wrap}.mapping-control .help-button{flex-basis:20px;width:20px;height:20px}.mapping-control>input[type=number],.mapping-control>select{flex-basis:100%}}
 
 @media(min-width:601px){.mapping-head,.mapping-row{grid-template-columns:minmax(100px,1fr) 120px 140px 105px}}
+
+.commissioning-diagrams { display: flex; flex-wrap: wrap; gap: 1rem; }
+.commissioning-diagrams figure { margin: 0; text-align: center; }
+.commissioning-diagrams pre {
+  padding: .6rem;
+  background: #081710;
+  color: white;
+  font: 1rem/1 monospace;
+  letter-spacing: .08em;
+  border-radius: .5rem;
+}

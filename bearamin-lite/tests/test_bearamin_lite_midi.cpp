@@ -1,12 +1,68 @@
 #include "../firmware/BearaminLiteMidi/lite_contract.h"
 #include "../firmware/BearaminLiteMidi/lite_preview.h"
+#include "../firmware/common/bearcv_spank.h"
 #include <cassert>
 #include <vector>
 #include <string>
 #include <iostream>
 #include "../firmware/BearaminLiteMidi/lite_settings_json.h"
 struct Endpoint:lite::PerformanceState {size_t length=0,offset=0;bool replyIsPreview=true;};
+void testHeldStrikeDropout() {
+  for (int hold : {0, 50, 250}) {
+    auto profile = bearfield::BearCvV1();
+    profile.presenceHoldMs = hold;
+    bearfield::Processor processor(profile);
+    bearcv_spank::Detector detector;
+    lite::PerformanceState endpoint;
+    endpoint.ready = true;
+    lite::Settings settings;
+    settings.hold = hold;
+    uint16_t axes[3] = {};
+    unsigned onsets = 0;
+    uint32_t time = 1000;
+    for (int depth : {330, 290, 250, 200, 140, 0, 140, 140}) {
+      bearfield::DepthFrame8x8 frame{};
+      frame.validMask = depth ? 15 : 0;
+      for (int i = 0; i < 4; ++i) frame.distanceMm[i] = depth;
+      auto field = processor.process(frame, time * 1000);
+      detector.apply(frame, field, time, 150, 250, 300, 4);
+      endpoint.sample(settings, true, field.present, field.spankHeld, axes);
+      assert(endpoint.noteHeld == field.spankHeld);
+      while (const auto* event = endpoint.events.front()) {
+        if ((event->status & 0xf0) == 0x90) ++onsets;
+        endpoint.events.pop();
+      }
+      time += 67;
+    }
+    assert(onsets == 1 && endpoint.noteHeld == (hold == 250));
+  }
+}
+
+void testUpdateSilence() {
+  lite::Settings settings;
+  Endpoint e;
+  e.ready = true;
+  uint16_t axes[3] = {};
+  e.sample(settings, true, true, true, axes);
+  e.events.clear(); // Both onsets reached the receiver.
+  e.sample(settings, true, false, false, axes);
+  e.sample(settings, true, true, true, axes);
+  e.prepareUpdate();
+  assert(!e.noteHeld && !e.presence);
+  unsigned releases = 0;
+  lite::transmit(e, settings, false, 4, [](){return true;}, [&](lite::Event event){
+    assert(event.b == 0);
+    ++releases;
+    return true;
+  });
+  assert(releases == 4 && !e.events.size());
+}
 void testPreview(){
+  assert(!lite::performanceEnabled(false, true));
+  assert(!lite::performanceEnabled(true, false));
+  assert(lite::performanceEnabled(false, false));
+  testHeldStrikeDropout();
+  testUpdateSilence();
   lite::PreviewLease lease;assert(!lease.active(0));
   for(double hz:{5.,15.}){
     lease.subscribe(hz,1000);unsigned frames=0;

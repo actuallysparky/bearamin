@@ -153,5 +153,16 @@ int main() {
   invalid.targetNorm[0] = 4096;
   assert(!bearamin_trajectory::evaluateAtElapsedMs(invalid, 1.0f, sourceAge));
   assert(!bearamin_trajectory::elapsedSinceEpochMs(1, 2, sourceAge.elapsedMs));
+  bearcv::CvSlew slew;
+  auto full = bearcv::targetCodes(true, 4095, 0, 4095, 1.f);
+  auto zero = bearcv::safeZeroCodes();
+  assert(slew.step(full, 1000000, 420).xUnipolar == 4095);
+  auto falling = slew.step(zero, 1004000, 420);
+  assert(falling.xUnipolar > 4000 && falling.xUnipolar < 4095);
+  assert(falling.yBipolar > 0 && falling.yBipolar < 2048);
+  for (unsigned i = 2; i <= 1200; ++i) falling = slew.step(zero, 1000000 + i*4000, 420);
+  assert(falling.xUnipolar == 0 && falling.yBipolar == 2048);
+  slew.reset();
+  assert(slew.step(zero, 6000000, 420).xBipolar == 2048);
   return 0;
 }

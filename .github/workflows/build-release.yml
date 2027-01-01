@@ -75,9 +75,12 @@ jobs:
           python3 - <<'PY_CHECK'
           import os,pathlib,shutil,sys,json
           sys.path.insert(0,'field-guide/tools')
-          from build_site import download_latest,assemble
+          from build_site import download_latest,assemble,require_newer_lite
           p=pathlib.Path('_release/check');download_latest(os.environ['GH_REPO'],p)
           product=json.load(open('_release/assets/metadata.json'))['product']
+          if product == 'lite':
+           require_newer_lite(json.load(open(p/product/'metadata.json')),
+                              json.load(open('_release/assets/metadata.json')))
           shutil.copytree('_release/assets',p/product,dirs_exist_ok=True)
           assemble(pathlib.Path('field-guide'),p,pathlib.Path('_release/check-site'))
           PY_CHECK

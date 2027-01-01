@@ -21,7 +21,7 @@ bearfield::ProcessedFieldState sample(const Settings& settings, unsigned mm) {
   bearfield::Processor processor(virtual_editor::feelProfile(settings));
   auto frame=virtual_editor::orient(depth(mm),settings);
   bearfield::ProcessedFieldState field{};
-  for (unsigned i=0;i<30;++i) field=processor.process(frame,1000000+i*66667);
+  for (unsigned i=0;i<30;++i) field=processor.process(bearcv_spank::playable(frame,settings.near,settings.far),1000000+i*66667);
   return field;
 }
 int main(int argc,char** argv) {
@@ -64,28 +64,67 @@ int main(int argc,char** argv) {
     (void)first;
   }
   settings.smoothing=0;
-  for(int speed:{50,2000}) {
-    settings.spankSpeed=speed;
+  for (unsigned mm : {59,60,600,601}) assert(sample(settings,mm).present==(mm>=60 && mm<=600));
+  for (int hold : {0, 50, 250}) {
+    settings.hold = hold;
     bearfield::Processor processor(virtual_editor::feelProfile(settings));
-    processor.process(depth(160),1000000);
-    assert(processor.process(depth(120),1100000).spankHeld==(speed==50));
+    bearcv_spank::Detector detector;
+    bool noteHeld = false;
+    int noteOns = 0;
+    uint64_t time = 1000000;
+    for (int mm : {330, 290, 250, 200, 140, 0, 140, 140}) {
+      const auto frame = bearcv_spank::playable(depth(mm), settings.near, settings.far);
+      auto field = virtual_editor::processGesture(processor, detector, frame, settings, time);
+      virtual_editor::performanceMidi(field, settings, noteHeld, [&](int status, int, int) {
+        if ((status & 0xf0) == 0x90) ++noteOns;
+      });
+      assert(field.spankHeld == noteHeld);
+      time += 67000;
+    }
+    assert(noteOns == 1 && noteHeld == (hold == 250));
   }
+  settings.hold = 250;
+  auto strike = [](const Settings& cfg, bool background, bool stationary) {
+    bearfield::Processor processor(virtual_editor::feelProfile(cfg));
+    bearcv_spank::Detector detector;
+    auto step = [&](unsigned i, unsigned mm) {
+      auto frame = depth(mm,16);
+      if (background) {
+        unsigned count = stationary ? (i<3 ? 17 : i==3 ? 16 : 15) : 48;
+        for (unsigned j=0; j<64 && count; ++j) {
+          if (frame.validMask & (uint64_t{1}<<j)) continue;
+          frame.validMask |= uint64_t{1}<<j;
+          frame.distanceMm[j] = 1100;
+          --count;
+        }
+      }
+      return virtual_editor::processGesture(processor,detector,bearcv_spank::playable(frame,cfg.near,cfg.far),cfg,1000000+i*67000);
+    };
+    for (unsigned i=0; i<4; ++i)
+      assert(!step(i,stationary ? 110 : i<3 ? 260 : 190).spankHeld);
+    bool held = step(4,110).spankHeld;
+    assert(step(5,240).spankHeld == held);
+    assert(!step(6,240).spankHeld);
+    if (stationary) return held;
+    for (unsigned i=7;i<15;++i) step(i,260);
+    step(15,190);
+    assert(step(16,110).spankHeld == (held && cfg.cooldown<=300));
+    return held;
+  };
+  for (bool background : {false,true}) {
+    assert(strike(settings,background,false));
+    assert(!strike(settings,background,true));
+  }
+  settings.spankSpeed=2000;
+  assert(!strike(settings,false,false));
   settings.spankSpeed=50;
-  for(int limit:{100,200}) {
-    settings.spankDepth=limit;
-    bearfield::Processor processor(virtual_editor::feelProfile(settings));
-    processor.process(depth(240),1000000);
-    assert(processor.process(depth(120),1100000).spankHeld==(limit==200));
-  }
-  settings.spankDepth=150;
-  for(int cooldown:{50,2000}) {
-    settings.cooldown=cooldown;
-    bearfield::Processor processor(virtual_editor::feelProfile(settings));
-    processor.process(depth(240),1000000);
-    assert(processor.process(depth(120),1100000).spankHeld);
-    assert(!processor.process(depth(240),1200000).spankHeld);
-    assert(processor.process(depth(120),1300000).spankHeld==(cooldown==50));
-  }
+  settings.spankDepth=100;
+  assert(!strike(settings,false,false));
+  settings.spankDepth=200;
+  settings.cooldown=2000;
+  assert(strike(settings,false,false));
+  settings.cooldown=50;
+  assert(strike(settings,false,false));
   bearfield::ProcessedFieldState field{};
   field.present=true;field.spankHeld=true;field.xMilli=250;field.yMilli=500;field.xNorm12=1024;field.yNorm12=2048;field.zNorm12=3072;
   for(int axis=0;axis<3;++axis)for(int curve=0;curve<3;++curve)for(bool invert:{false,true}) {

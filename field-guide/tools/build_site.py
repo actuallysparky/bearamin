@@ -110,6 +110,12 @@ def assemble(source, releases, destination):
  (destination/'.nojekyll').touch()
  print('Verified latest installer: Lite '+lr['version']+', Virtual '+vr['version'])
 
+def require_newer_lite(previous, candidate):
+ def version(item):
+  return tuple(map(int, item['version'].split('.')))
+ if version(candidate) <= version(previous) or candidate['build'] <= previous['build']:
+  raise ValueError('Lite version and build ID must both increase')
+
 def download_latest(repo, destination):
  all_releases=json.loads(subprocess.check_output(['gh','api','--paginate','--slurp',f'repos/{repo}/releases'],text=True))
  items=[r for page in all_releases for r in page if not r['draft']]
@@ -126,7 +132,7 @@ def download_latest(repo, destination):
     subprocess.run(['gh','release','download',r['tag_name'],'--repo',source_repo,'--pattern','metadata.json','--dir',tmp],check=True,stdout=subprocess.DEVNULL)
     m=json.loads((Path(tmp)/'metadata.json').read_text());candidates.append((m['build'],m['version'],r,m))
   if not candidates:raise ValueError('No published '+product+' release')
-  # Build ID selection prevents an older version released later becoming current.
+  # Select the newest numeric version, breaking ties by build ID.
   candidates.sort(key=lambda x:(tuple(map(int,re.findall(r"\d+",x[1]))),x[0]));best=candidates[-1]
   for c in candidates:
    if c[0]==best[0] and c[3]['files']!=best[3]['files']:raise ValueError('Conflicting firmware under one build ID')

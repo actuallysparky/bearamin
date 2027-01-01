@@ -1,10 +1,23 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include "../../third_party/bearfield-core/include/bearfield/bearfield.h"
 
 // Adapted from MatrixCore's sidecar gesture detector: closest-point release,
 // confirmed retreat, bounded tracking loss, and a three-sample descent fit.
+
+
 namespace bearcv_spank {
+// Filter a working copy. Raw CDC and the sensor display retain the original frame.
+inline bearfield::DepthFrame8x8 playable(bearfield::DepthFrame8x8 frame,
+                                        uint16_t nearMm, uint16_t farMm) {
+  for (unsigned i = 0; i < 64; ++i) {
+    if (frame.distanceMm[i] < nearMm || frame.distanceMm[i] > farMm)
+      frame.validMask &= ~(uint64_t{1} << i);
+  }
+  return frame;
+}
+
 constexpr uint16_t kSpankMinimumDescentMm=25;
 constexpr uint16_t kSpankReleaseRiseMm=21;
 constexpr uint32_t kSpankMaximumSampleGapMs=120;
@@ -84,6 +97,23 @@ class Detector {
       releaseFrames_ = 0;
     }
     return gate_;
+  }
+  void apply(const bearfield::DepthFrame8x8& frame, bearfield::ProcessedFieldState& field,
+             uint32_t nowMs, uint16_t maximumDepthMm, float minimumApproach,
+             uint16_t refractoryMs, uint8_t minimumCells) {
+    uint16_t depths[64];
+    unsigned count = 0;
+    for (unsigned i = 0; i < 64; ++i)
+      if (frame.validMask & (uint64_t{1} << i)) depths[count++] = frame.distanceMm[i];
+    std::sort(depths, depths + count);
+    const uint16_t median = count ? (uint32_t(depths[(count-1)/2]) + depths[count/2])/2 : 0;
+    const bool confident = field.present && field.blobCount >= minimumCells && count >= minimumCells;
+    // Presence can expire before the detector's dropout grace period.
+    // End the strike once so reacquisition cannot replay a held note.
+    if (!field.present && gate_) release(nowMs, refractoryMs);
+    const bool wasHeld = gate_;
+    field.spankHeld = update(confident, median, nowMs, maximumDepthMm, minimumApproach, refractoryMs);
+    field.spankStarted = !wasHeld && field.spankHeld;
   }
   bool gate() const { return gate_; }
   void reset() { *this = Detector{}; }

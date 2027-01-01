@@ -63,6 +63,7 @@ bearfield::Processor fieldProcessor(bearfield::BearCvV1());
 bearfield::ProcessedFieldState fieldState = {};
 bearamin_trajectory::Authority trajectoryAuthority;
 bearamin_trajectory::EvaluatedAxes trajectoryAxes = {};
+bearcv::CvSlew cvSlew;
 bearcv::SixCvCodes currentCodes = bearcv::safeZeroCodes();
 uint32_t sourceSequence = 0;
 uint64_t lastOutputUs = 0;
@@ -487,6 +488,7 @@ bool writeCvCodes(const bearcv::SixCvCodes &codes) {
 void forceSafeOutputs() {
   digitalWrite(kPresenceGatePin, LOW);
   digitalWrite(kSpankGatePin, LOW);
+  cvSlew.reset();
   currentCodes = bearcv::safeZeroCodes();
   if (dacReady) writeCvCodes(currentCodes);
 }
@@ -626,29 +628,6 @@ bool beginSensor() {
          LITE_BOOT_STEP(SensorRanging, matrixSensor.startRanging());
 }
 
-void updateSpankGesture(const bearfield::DepthFrame8x8 &frame, uint32_t nowMs,
-                        uint16_t maximumDepthMm=150, float minimumApproach=250,
-                        uint16_t refractoryMs=300, uint8_t minimumCells=4) {
-  uint16_t depths[64] = {};
-  uint8_t count = 0;
-  // Match MatrixCore's active Bearfield onset input: ALL valid depths.
-  // Selecting only the nearest blob amplifies partial/lateral hand motion.
-  for (uint8_t i=0; i<64; ++i) {
-    const uint16_t mm=frame.distanceMm[i];
-    if ((frame.validMask & (UINT64_C(1)<<i)) && mm && mm<=2000)
-      depths[count++]=mm;
-  }
-  std::sort(depths, depths+count);
-  const bool confident=fieldState.present && fieldState.blobCount>=minimumCells &&
-                       count>=minimumCells;
-  const uint16_t median=!count ? 0 : (count&1) ? depths[count/2] :
-      uint16_t((uint32_t(depths[count/2-1])+depths[count/2])/2);
-  const bool wasHeld=spankGesture.gate();
-  fieldState.spankHeld=spankGesture.update(confident,median,nowMs,
-      maximumDepthMm,minimumApproach,refractoryMs);
-  fieldState.spankStarted=!wasHeld && fieldState.spankHeld;
-}
-
 void readSensorFrame() {
   if (!sensorReady || !matrixSensor.isDataReady()) return;
   if (!matrixSensor.getRangingData(&matrixResults)) {
@@ -675,9 +654,14 @@ void readSensorFrame() {
   const bearfield::DepthFrame8x8 canonical =
       bearfield::orientFrame(raw, kSensorMount);
   matrixDisplayFrame = canonical;
-  fieldProcessor.process(canonical, raw.capturedUs);
+  constexpr auto defaults = bearfield::BearCvV1();
+  const auto playable = bearcv_spank::playable(canonical, defaults.minimumDepthMm,
+                                               defaults.playableMaximumMm);
+  fieldProcessor.process(playable, raw.capturedUs);
   fieldState = fieldProcessor.target();
-  updateSpankGesture(canonical, millis());
+  spankGesture.apply(playable, fieldState, millis(), defaults.spankMaximumDepthMm,
+                     defaults.spankMinimumApproachMmPerSecond, defaults.spankRefractoryMs,
+                     defaults.minimumBlobCells);
   chaosInfluence = (static_cast<float>(fieldState.xNorm12) - 2048.0f) / 4095.0f +
       (static_cast<float>(fieldState.yNorm12) - 2048.0f) / 8190.0f;
   const uint32_t sourceEpochMs = millis();
@@ -766,7 +750,13 @@ void serviceOutputs(uint64_t nowUs) {
   const uint32_t nowMs = millis();
   const bool sourceStale = lastSensorFrameMs == 0 ||
       nowMs - lastSensorFrameMs > kSensorStaleMs;
-  if (sourceStale) { spankGesture.reset(); fieldState.spankHeld = false; }
+  if (sourceStale || outputFault) {
+    spankGesture.reset();
+    fieldState.spankHeld = false;
+    forceSafeOutputs();
+    performanceDisplayTrajectoryValid = false;
+    return;
+  }
   const float range = bearcv::normalizedKnob(readPerformanceKnob(kRangeAdcPin));
   if (chaosUnlock.active()) {
     const float elapsed = chaosLastUs == 0 ? 1.0f / kOutputHz :
@@ -805,10 +795,15 @@ void serviceOutputs(uint64_t nowUs) {
           trajectoryAuthority.keyframe(), nowMs, trajectoryAxes);
   const bearcv::SixCvCodes targets = bearcv::targetCodes(
       !outputFault && trajectoryValid && fieldState.present,
-      trajectoryAxes.norm[bearamin_trajectory::AXIS_X],
-      trajectoryAxes.norm[bearamin_trajectory::AXIS_Y],
-      trajectoryAxes.norm[bearamin_trajectory::AXIS_Z], range);
-  currentCodes = targets;
+      fieldState.xNorm12, fieldState.yNorm12, fieldState.zNorm12, range);
+  // The normalized trajectory still drives MIDI and display. CV slews once,
+  // after scaling, including the musical return to zero on loss of presence.
+  if (trajectoryValid && !outputFault) {
+    currentCodes = cvSlew.step(targets, nowUs, tauMs);
+  } else {
+    cvSlew.reset();
+    currentCodes = bearcv::safeZeroCodes();
+  }
   if (dacReady && !writePerformanceCvCodes(currentCodes)) {
     LITE_BOOT_NOTE(DacWrite, uint32_t(bipolarDacState) | (uint32_t(unipolarDacState)<<8), 2);
     outputFault = true;

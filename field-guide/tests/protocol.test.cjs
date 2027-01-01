@@ -18,3 +18,12 @@ test('identity requires a supported device, schema and monotonic build',()=>{
   assert.equal(P.validIdentity(identity),true);assert.equal(P.validIdentity({...identity,model:'sidecar'}),false);
   assert.equal(P.validIdentity({...identity,uid:''}),false);assert.equal(P.validIdentity({...identity,build:-1}),false);
 });
+
+test('Lite version and build must agree on update order', () => {
+  const device = {version:'0.2.1.26',build:200};
+  const release = {version:'0.2.1.27',build:201};
+  assert.equal(P.updateState(device, release).enabled, true);
+  assert.equal(P.updateState(device, {...release,build:199}).enabled, false);
+  assert.equal(P.updateState(device, {...release,version:'0.2.1.25'}).enabled, false);
+  assert.equal(P.updateState(device, {...release,version:device.version}).enabled, false);
+});

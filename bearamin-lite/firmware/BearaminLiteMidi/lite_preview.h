@@ -11,6 +11,10 @@ struct PreviewLease {
   bool due(uint32_t now,uint32_t seq,bool fresh)const{return active(now)&&fresh&&(!seen||seq!=lastSequence);}
   void mark(uint32_t seq){lastSequence=seq;seen=true;}
 };
+inline bool performanceEnabled(bool updating, bool commissioning) {
+  return !updating && !commissioning;
+}
+
 // Common USB/BLE policy: finish a started SysEx, then safety/gesture/axes,
 // then begin another reply. Backpressure retains events and only latest axes.
 template<class Endpoint,class SendPart,class SendEvent>

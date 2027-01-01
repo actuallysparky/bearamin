@@ -51,11 +51,32 @@ function sync(){document.querySelector('.live-rail').hidden=['bridge','slofo'].i
   $('save-state').textContent=updateOutcome?updateOutcome.message:busy?'Please keep your module connected.':!device?'Say hello to your bear. We’ll read its settings.':!draft?device?.model==='slofo'?'Ready for firmware updates. Musical controls stay on the encoder.':device?.model==='bridge'?'Ready for USB and wireless MIDI.':'Settings could not be read.':dirty()?'Unsaved changes.':'All tucked away. Your settings are saved.';
   $('save-state').classList.toggle('dirty',!!dirty());$('pause').disabled=!device?.capabilities?.field;
 }
+function commissioningGuide() {
+  const phase = device?.diagnostics?.commissioning;
+  if (updateOutcome?.phase !== 'verified' || device?.model !== 'lite' ||
+      device.uid !== updateOutcome.target.uid || device.version !== updateOutcome.expected.version ||
+      device.build !== updateOutcome.expected.build || device.version === updateOutcome.target.version ||
+      device.digest !== updateOutcome.expected.imageSha256 ||
+      !['automatic','red','green','blue','range','slew','save','check'].includes(phase)) return '';
+  const diagram = (knob, up) => {
+    const rows = [0, 2, 7, 2, 2, 2, 2, 0];
+    if (!up) rows.reverse();
+    const pixels = rows.map(row => Array.from({length:8}, (_, x) =>
+      row & (1 << (knob === 'Range' ? x : 7-x)) ? '■' : '·').join('')).join('\n');
+    return `<figure><pre aria-hidden="true">${pixels}</pre><figcaption>${knob} ${up ? '↑' : '↓'}</figcaption></figure>`;
+  };
+  return `<section class="commissioning"><h3>Finish setting up Lite</h3>
+    <p>Wait for the red, green and blue screens. The arrow on the left means Range. The arrow on the right means Slew.</p>
+    <div class="commissioning-diagrams">${diagram('Range',false)}${diagram('Range',true)}${diagram('Slew',false)}${diagram('Slew',true)}</div>
+    <p>Turn Range fully counterclockwise, slowly clockwise, then slowly back. Repeat with Slew. Pause at each end until the arrow changes. If it stays put, repeat that sweep more slowly.</p>
+    <p>A green check means you’re ready to play. If you see a red X, restart Lite and try again.</p></section>`;
+}
+
 function updateStatusCard(){
   if(!updateOutcome)return '';
   const titles={transferring:'Sending firmware…',restarting:'Firmware sent. Waiting for your module.',verified:'Update verified.',restarted:'Your module is back.',failed:'Update not confirmed.'};
   const recovery=updateOutcome.phase==='failed'?`<p>Keep your module connected via USB. If it still does not answer, <a href="bootsel.html#${html(updateOutcome.target.model)}">follow the USB recovery steps ↗</a>.</p>`:'';
-  return card('FIRMWARE UPDATE',titles[updateOutcome.phase],`<p id="update-progress-message" role="status" aria-live="polite">${html(updateOutcome.message)}</p>${recovery}`);
+  return card('FIRMWARE UPDATE',titles[updateOutcome.phase],`<p id="update-progress-message" role="status" aria-live="polite">${html(updateOutcome.message)}</p>${recovery}${commissioningGuide()}`);
 }
 function firmwarePrompt(){const r=release(),s=['virtual','bridge','slofo'].includes(device?.model)&&r?BearaminInstall.versionState(device.version,r.version):P.updateState(device,r);return device&&s.enabled&&s.label==='Update'?card('FRESH TRACKS','An update is ready.',`<p>Freshen up your ${html(names[device.model])}, then get back to the racket.</p><a class="button primary" href="install.html?connect=1">Update firmware ↗</a>`):'';}
 function midiPage(){if(device?.model==='slofo')return firmwarePrompt()+card('SLOW COMPANY','Connected. Take your time.', '<p>Use the encoder on your SloFo to set the pace. Open System to check for firmware updates.</p>');if(device?.model==='bridge'){const enabled=bridgePeerThru?.enabled===true,persistence=bridgePeerThru?.result===2?'<p class="micro">This bridge did not provide a MIDI Thru setting.</p>':bridgePeerThru?.result===1?'<p class="micro">Active now. Saving across restarts has not been confirmed.</p>':bridgePeerThru?'<p class="micro">Tucked away in the bridge configuration.</p>':'<p class="micro">Reading bridge settings…</p>';return firmwarePrompt()+card('YOUR FOREST ACCOMPLICE','Connected. Ready to play.', `<p>Your T-Dongle carries MIDI between USB and your wireless peer. Open your DAW, choose the bridge’s MIDI port, and make something move.</p><div class="toggle-field"><label class="toggle"><input id="bridge-peer-thru" type="checkbox" ${enabled?'checked':''} ${busy||!bridgePeerThru||bridgePeerThru.result===2?'disabled':''}><span></span><div>MIDI Thru between BLE peers</div></label></div><p class="micro">Start with it off: wireless MIDI goes only to USB. On also forwards it to the other connected BLE peers. The bridge never returns data to its ingress link and skips another link only when it can positively identify it as the same device. Enable this only when your instruments do not also soft-thru MIDI.</p>${persistence}`);}
@@ -101,15 +122,26 @@ async function setBridgePeerThru(enabled) {
   }
 }
 function receive(event,port){const bridge=bridgeMessage(event.data);if(bridge&&port===input){const wait=bridgePending.get(bridge.request);if(wait){clearTimeout(wait.timer);bridgePending.delete(bridge.request);wait.resolve(bridge);return;}}const identity=BearaminInstall.familyIdentity(event.data);if(identity?.model==='bridge'){const entry=[...probes.entries()].find(([,p])=>/t-dongle/i.test(p.output.name||''));if(entry){const [id,p]=entry;probes.delete(id);p.resolve({device:{protocol:1,model:'bridge',uid:'port:'+p.output.id,hardware:'lilygo-tdongle-s3',version:identity.version,build:0,transport:'USB MIDI',capabilities:{settings:false,field:false,diagnostics:false,ble:false,display:false,update:false}},input:port,output:p.output});}return;}const msg=P.decode(event.data);if(!msg)return;
-  const probe=probes.get(msg.request);if(probe&&msg.op==='identity'&&P.validIdentity(msg.data)){clearTimeout(probe.timer);probes.delete(msg.request);probe.resolve({device:msg.data,input:port,output:probe.output});return;}
+  const probe=probes.get(msg.request);if(probe&&msg.op==='identity'&&probeIdentity(probe,port,msg.data)){clearTimeout(probe.timer);probes.delete(msg.request);probe.resolve({device:msg.data,input:port,output:probe.output});return;}
   if(port!==input||msg.uid!==device?.uid)return;
   const wait=pending.get(msg.request);if(wait){if(msg.op!==wait.op&&msg.op!=='error')return;clearTimeout(wait.timer);pending.delete(msg.request);msg.op==='error'?wait.reject(Error(msg.error||'The device could not apply this change.')):wait.resolve(msg.data);return;}
   if(msg.op==='field'&&msg.data&&Array.isArray(msg.data.mm)&&msg.data.mm.length===64&&msg.data.mm.every(v=>v===null||(Number.isFinite(v)&&v>0&&v<=4000))){frame=msg.data;lastFrame=Date.now();if(!paused)paint();}
 }
 async function disconnect(){generation++;for(const q of pending.values()){clearTimeout(q.timer);const error=Error('Device disconnected.');error.code='MIDI_DISCONNECTED';error.operation=q.op;q.reject(error);}pending.clear();for(const q of bridgePending.values()){clearTimeout(q.timer);q.reject(Error('Device disconnected.'));}bridgePending.clear();bridgePeerThru=null;device=null;input=null;output=null;saved=null;draft=null;frame=null;lastFrame=0;render();paint();if(access)for(const port of access.inputs.values())port.onmidimessage=null;}
+function midiCandidate(port) {
+  return /bearamin|slofo/i.test(port.name || '') || /^ESP32S3_DEV$/i.test(port.name || '');
+}
+
+function probeIdentity(probe, port, identity) {
+  if (!P.validIdentity(identity)) return false;
+  const generic = [probe.output, port].some(p => /^ESP32S3_DEV$/i.test(p.name || ''));
+  return !generic || (identity.model === 'lite' && identity.hardware === 'bearcv-dual-mcp4728-v1'
+    && /^lite-[a-f0-9]{12}$/i.test(identity.uid));
+}
+
 async function discoverMidiDevices(midi,timeout=8000){
-  const inputs=[...midi.inputs.values()].filter(p=>p.state!=='disconnected'&&/bearamin|slofo/i.test(p.name||''));
-  const outputs=[...midi.outputs.values()].filter(p=>p.state!=='disconnected'&&/bearamin|slofo/i.test(p.name||''));
+  const inputs=[...midi.inputs.values()].filter(p=>p.state!=='disconnected'&&midiCandidate(p));
+  const outputs=[...midi.outputs.values()].filter(p=>p.state!=='disconnected'&&midiCandidate(p));
   if(!inputs.length||!outputs.length)return [];
   const opened=await Promise.all(inputs.map(async p=>{try{await p.open();p.onmidimessage=e=>receive(e,p);return p;}catch{return null;}}));
   if(!opened.some(Boolean))return [];
