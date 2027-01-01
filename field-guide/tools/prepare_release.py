@@ -10,6 +10,14 @@ def prepare(product,build,output,root,companions=None,entry=None,version=None,nu
   data=src.read_bytes()
   # These assertion strings originate in Arm's prebuilt macOS newlib, not this host.
   screened=data
+  if src.suffix.lower()=='.uf2':
+   if len(data)%512:raise ValueError('Invalid UF2 size')
+   chunks={}
+   for offset in range(0,len(data),512):
+    block=data[offset:offset+512];a,b,flags,address,length=struct.unpack_from('<5I',block)
+    if (a,b)!=(0x0a324655,0x9e5d5157) or struct.unpack_from('<I',block,508)[0]!=0x0ab16f30 or not 0<length<=476:raise ValueError('Invalid UF2 block')
+    if not flags&1:chunks[address]=block[32:32+length]
+   screened=b''.join(chunks[address] for address in sorted(chunks))
   for vendor_file in (b'gdtoa-gethex.c',b'mprec.c'):
    screened=screened.replace(b'/Volumes/data/jenkins/workspace/GNU-toolchain/arm-13/src/newlib-cygwin/newlib/libc/stdlib/'+vendor_file,b'/toolchain/newlib/'+vendor_file)
   if b'/Users/' in screened or b'/Volumes/' in screened or b'AGENTS.md' in screened:raise ValueError('Private machine data in firmware; rebuild with normalized paths')
