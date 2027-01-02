@@ -1,6 +1,6 @@
  'use strict';
 const installElement=id=>document.getElementById(id), I=BearaminInstall, P=BearaminProtocol;
-let firmwareBlobUrl,manifestBlobUrl,selection=0,midiAccess,currentSelection;
+let firmwareBlobUrl,manifestBlobUrl,selection=0,midiAccess,currentSelection,identifying=false,pendingGuideUpdate;
 const descriptions={
  slofo:{name:'SloFo',file:'SloFO.uf2',note:'For the Waveshare RP2350-Matrix SloFo carrier. Saved settings are retained; new units start in bipolar mode.',steps:['Disconnect rack power and USB.','Find BOOT just to the right of the USB-C port when looking into it. Hold BOOT while connecting USB, wait two seconds, then release it. The recovery guide has a drawing.','Download the verified firmware below and copy it onto the RP2350 USB drive. These steps work for a first installation or an update.','Wait for the drive to disappear and SloFo to restart. Disconnect USB before reconnecting rack power.'],finish:'SloFo is controlled by its encoder. After this first installation, connect by USB MIDI for future updates.'},
  lite:{name:'Bearamin Lite',file:'Bearamin-Lite-MIDI.bin',note:'For the ESP32-S3 Matrix with two MCP4728 DACs. Installation replaces stored settings and Bluetooth pairings.',steps:['Disconnect rack power and USB. Use desktop Chrome or Edge.','Find BOOT on the underside of the Matrix module, just to the right of USB-C when looking into the port. Hold BOOT while connecting a USB data cable, wait two seconds, then release it. The recovery guide has a drawing.','Choose Install, select your Bearamin’s USB port, and follow the prompts. Keep it connected via USB.','Restart your Bearamin, then open Field Guide and choose Connect.'],finish:'Bluetooth is available after installation.'},
@@ -13,7 +13,7 @@ function guideLink(model,device,extra=''){
  return 'guide.html?connect=1&model='+encodeURIComponent(model)+(uid?'&uid='+encodeURIComponent(uid):'')+extra;
 }
 async function prepareInstall(model,device,reinstall=false){
- currentSelection={model,device};installElement('play-guide').textContent='Let’s play ↗';installElement("ready").hidden=true;
+ pendingGuideUpdate=null;currentSelection={model,device};installElement('play-guide').textContent='Let’s play ↗';installElement("ready").hidden=true;
  const token=++selection;clean();const d=descriptions[model];if(!d)return;
  installElement('install-illustration').hidden=model!=='lite';installElement('open-guide').hidden=model==='slofo'&&!device;
  installElement('installation').hidden=false;installElement('device-label').textContent=d.name.toUpperCase();installElement('install-version').textContent='Checking firmware…';installElement('install-status').textContent='Gathering fresh tracks…';
@@ -33,7 +33,7 @@ async function prepareInstall(model,device,reinstall=false){
     installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent='USB is the update trail.';installElement('ready-status').textContent='Firmware updates use USB MIDI. Connect a data USB cable and choose Connect again. Bluetooth MIDI stays available for settings.';installElement('play-guide').textContent='Connect again ↗';installElement('play-guide').href='install.html?connect=1';return;
   }
   if(I.midiReady(device,release.midi)&&!reinstall&&(model==='lite'?P.updateState(device,release):I.versionState(device.version,release.version)).enabled){
-    installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent='An update is ready.';installElement('ready-status').textContent='A few fresh tracks for your bear. Update over MIDI, then get back to the racket.';installElement('play-guide').textContent='Update ↗';installElement('play-guide').href=guideLink(model,device,'&update=1');window.scrollTo?.({top:0});return;
+    installElement('installation').hidden=true;installElement('ready').hidden=false;installElement('ready-name').textContent='An update is ready.';installElement('ready-status').textContent='A few fresh tracks for your bear. Update over MIDI, then get back to the racket.';installElement('play-guide').textContent='Update ↗';installElement('play-guide').href=guideLink(model,device,'&update=1');if(identifying)pendingGuideUpdate=installElement('play-guide').href;else location.href=installElement('play-guide').href;return;
   }
   const binary=await fetch(release.url,{cache:'no-store'});if(!binary.ok)throw Error('Could not download firmware. Reload and try again.');
   const bytes=await binary.arrayBuffer();await (model==='lite'?I.verify(bytes,release):I.verifyFamily(bytes,release,model));if(token!==selection)return;
@@ -50,6 +50,7 @@ async function prepareInstall(model,device,reinstall=false){
  }catch(e){if(token===selection){installElement('install-status').textContent=e.message;installElement('install-version').textContent='Installation unavailable';}}
 }
 async function identify(){
+ if(identifying)return;identifying=true;pendingGuideUpdate=null;
  const status=installElement('discovery-status');installElement('identify').disabled=true;status.textContent='Following the MIDI tracks…';installElement('device-choices').replaceChildren();
  try{
   if(!navigator.requestMIDIAccess||!window.isSecureContext)throw Error('Use desktop Chrome or Edge on HTTPS to connect.');
@@ -64,7 +65,12 @@ async function identify(){
   if(!devices.length)throw Error('No bear answered yet. Check your USB data cable or Bluetooth MIDI connection. The MIDI connection help has the next steps.');
   status.textContent=devices.length===1?'Found '+descriptions[devices[0].model].name+'.':'Choose the device you want to install.';
   if(devices.length===1)await prepareInstall(devices[0].model,devices[0]);else for(const d of devices){const b=document.createElement('button');b.className='button subtle';b.textContent=descriptions[d.model].name+' · '+d.version;b.onclick=()=>{status.textContent='Selected '+descriptions[d.model].name+'.';prepareInstall(d.model,d);};installElement('device-choices').append(b);}
- }catch(e){status.textContent=e.name==='NotAllowedError'?'Allow MIDI access to find your Bearamin.':e.message;}finally{if(midiAccess){for(const p of midiAccess.inputs.values()){p.onmidimessage=null;await p.close();}for(const p of midiAccess.outputs.values())await p.close();}installElement('identify').disabled=false;}
+ }catch(e){status.textContent=e.name==='NotAllowedError'?'Allow MIDI access to find your Bearamin.':e.message;}finally{
+  try{if(midiAccess){for(const p of midiAccess.inputs.values()){p.onmidimessage=null;await p.close();}for(const p of midiAccess.outputs.values())await p.close();}}
+  catch(e){pendingGuideUpdate=null;status.textContent='Could not release the MIDI connection. Try connecting again.';}
+  finally{midiAccess=null;identifying=false;installElement('identify').disabled=false;}
+  const next=pendingGuideUpdate;pendingGuideUpdate=null;if(next)location.href=next;
+ }
 }
 installElement('identify').addEventListener('click',identify);
 installElement('choose-lite').addEventListener('click',()=>prepareInstall('lite'));
