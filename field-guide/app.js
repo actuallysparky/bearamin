@@ -157,6 +157,7 @@ async function disconnect(){
   changingPreview=false;
   generation++;
   for(const q of pending.values()){clearTimeout(q.timer);const error=Error('Device disconnected.');error.code='MIDI_DISCONNECTED';error.operation=q.op;q.reject(error);}pending.clear();for(const q of bridgePending.values()){clearTimeout(q.timer);q.reject(Error('Device disconnected.'));}bridgePending.clear();bridgePeerThru=null;device=null;input=null;output=null;saved=null;draft=null;frame=null;lastFrame=0;render();paint();if(access)for(const port of access.inputs.values())port.onmidimessage=null;}
+async function disconnectToHome(){if(busy)return;await disconnect();location.href=new URL('./',location.href).href;}
 function midiCandidate(port) {
   return /bearamin|slofo/i.test(port.name || '') || /^ESP32S3_DEV$/i.test(port.name || '');
 }
@@ -232,7 +233,7 @@ function matchingDevices(devices,query){
   if(!matches.length)throw Error(uid?'The selected module did not answer. Reconnect that module to continue.':'The requested module did not answer. Connect it to continue.');
   return matches;
 }
-async function connect(){if(device){if(dirty()){modal('Discard unsaved changes?','<p>Disconnecting will discard the changes you have not saved.</p>','disconnect-confirm','Disconnect');return;}return disconnect();}
+async function connect(){if(device){if(dirty()){modal('Discard unsaved changes?','<p>Disconnecting will discard the changes you have not saved.</p>','disconnect-confirm','Disconnect');return;}return disconnectToHome();}
   if(!window.isSecureContext)return toast('Open Field Guide using HTTPS to connect.');
   if(!navigator.requestMIDIAccess)return toast('Use Chrome or Edge on a computer with MIDI support.');
   busy=true;sync();const token=++generation;
@@ -363,7 +364,7 @@ async function install(){const target=clone(device),r=release();let committed=fa
     }else if(!committed&&!finishSent&&device?.uid===target.uid)await request('update.abort',{},3000).catch(()=>{});
     if(updateOutcome){updateOutcome.phase='failed';updateOutcome.message=message;}toast(message);
   }finally{busy=false;render();}}
-const actions={connect,reconnect:async()=>{await disconnect();await connect();},check:loadCatalog,update,'update-confirm':install,'disconnect-confirm':()=>{$('modal').close();disconnect();},
+const actions={connect,reconnect:async()=>{await disconnect();await connect();},check:loadCatalog,update,'update-confirm':install,'disconnect-confirm':()=>{$('modal').close();return disconnectToHome();},
   refresh:async()=>{try{device.diagnostics=await request('diagnostics.read');render();}catch(e){toast(e.message);}},
   'reset-bonds':()=>modal('Reset Bluetooth pairings?','<p>This forgets every paired device and ends your current Field Guide session. Your Bearamin will accept new pairings for two minutes right away.</p><p>Your saved musical settings stay unchanged.</p>','reset-confirm','Reset pairings'),
   'reset-confirm':async()=>{try{await request('bluetooth.reset');$('modal').close();await disconnect();toast('Pairings reset. Reconnect Bluetooth MIDI within two minutes.');}catch(e){toast(e.message);}}
