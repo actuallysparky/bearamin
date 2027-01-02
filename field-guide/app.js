@@ -143,7 +143,7 @@ async function setBridgePeerThru(enabled) {
   }
 }
 function receive(event,port){const bridge=bridgeMessage(event.data);if(bridge&&port===input){const wait=bridgePending.get(bridge.request);if(wait){clearTimeout(wait.timer);bridgePending.delete(bridge.request);wait.resolve(bridge);return;}}const identity=BearaminInstall.familyIdentity(event.data);if(identity?.model==='bridge'){const entry=[...probes.entries()].find(([,p])=>/t-dongle/i.test(p.output.name||''));if(entry){const [id,p]=entry;probes.delete(id);p.resolve({device:{protocol:1,model:'bridge',uid:'port:'+p.output.id,hardware:'lilygo-tdongle-s3',version:identity.version,build:0,transport:'USB MIDI',capabilities:{settings:false,field:false,diagnostics:false,ble:false,display:false,update:false}},input:port,output:p.output});}return;}const msg=P.decode(event.data);if(!msg)return;
-  const probe=probes.get(msg.request);if(probe&&msg.op==='identity'&&probeIdentity(probe,port,msg.data)){clearTimeout(probe.timer);probes.delete(msg.request);probe.resolve({device:msg.data,input:port,output:probe.output});return;}
+  const probe=probes.get(msg.request);if(probe&&(!probe.input||probe.input===port)&&msg.op==='identity'&&probeIdentity(probe,port,msg.data)){clearTimeout(probe.timer);probes.delete(msg.request);probe.resolve({device:msg.data,input:port,output:probe.output});return;}
   if(port!==input||msg.uid!==device?.uid)return;
   const wait=pending.get(msg.request);if(wait){if(msg.op!==wait.op&&msg.op!=='error')return;clearTimeout(wait.timer);pending.delete(msg.request);msg.op==='error'?wait.reject(Error(msg.error||'The device could not apply this change.')):wait.resolve(msg.data);return;}
   if(!paused&&msg.op==='field'&&msg.data&&Array.isArray(msg.data.mm)&&msg.data.mm.length===64&&msg.data.mm.every(v=>v===null||(Number.isFinite(v)&&v>0&&v<=4000))){frame=msg.data;lastFrame=Date.now();paint();}
@@ -169,21 +169,29 @@ function probeIdentity(probe, port, identity) {
     && /^lite-[a-f0-9]{12}$/i.test(identity.uid));
 }
 
-async function discoverMidiDevices(midi,timeout=8000){
-  const inputs=[...midi.inputs.values()].filter(p=>p.state!=='disconnected'&&midiCandidate(p));
-  const outputs=[...midi.outputs.values()].filter(p=>p.state!=='disconnected'&&midiCandidate(p));
+function probePort(port,timeout,expectedInput=null){
+  const id=nextRequest++;
+  return new Promise(resolve=>{
+    const probe={resolve,output:port,input:expectedInput};
+    probes.set(id,probe);
+    probe.timer=setTimeout(()=>{if(probes.delete(id))resolve(null);},timeout);
+    try{
+      port.send(P.encode({op:'identity',request:id,data:{protocol:1}}));
+      if(/t-dongle/i.test(port.name||''))port.send(new Uint8Array([0xf0,0x7e,0x7f,6,1,0xf7]));
+    }catch{clearTimeout(probe.timer);probes.delete(id);resolve(null);}
+  });
+}
+async function discoverMidiDevices(midi,timeout=8000,selectedPort=null){
+  const inputs=[...midi.inputs.values()].filter(p=>p.state!=='disconnected'&&(selectedPort||midiCandidate(p)));
+  const outputs=[...midi.outputs.values()].filter(p=>p.state!=='disconnected'&&(selectedPort?p.id===selectedPort:midiCandidate(p)));
   if(!inputs.length||!outputs.length)return [];
   const opened=await Promise.all(inputs.map(async p=>{try{await p.open();p.onmidimessage=e=>receive(e,p);return p;}catch{return null;}}));
   if(!opened.some(Boolean))return [];
   const found=await Promise.all(outputs.map(async port=>{
     try{await port.open();}catch{return null;}
-    const id=nextRequest++;
-    return new Promise(resolve=>{
-      const probe={resolve,output:port};probes.set(id,probe);
-      probe.timer=setTimeout(()=>{if(probes.has(id)){probes.delete(id);resolve(null);}},timeout);
-      try{port.send(P.encode({op:'identity',request:id,data:{protocol:1}}));if(/t-dongle/i.test(port.name||''))port.send(new Uint8Array([0xf0,0x7e,0x7f,6,1,0xf7]));}
-      catch{clearTimeout(probe.timer);probes.delete(id);resolve(null);}
-    });
+    const retry=selectedPort||/bearamin virtual|bearamin midi/i.test(port.name||'');
+    const reply=await probePort(port,retry?Math.min(timeout,1500):timeout);
+    return reply||(retry?probePort(port,Math.min(timeout,3000)):null);
   }));
   const unique=new Map();for(const d of found.filter(Boolean)){const old=unique.get(d.device.uid);if(!old||/usb/i.test(d.device.transport||''))unique.set(d.device.uid,d);}
   return [...unique.values()];
@@ -207,7 +215,8 @@ async function confirmMidiUpdate(target,expected,{requireObservedRestart=false}=
   while(Date.now()<deadline){
     if(token!==generation)throw Error('The update check was interrupted. Reconnect to confirm your firmware.');
     observeUpdateDisconnect();
-    const found=await discoverMidiDevices(access,1500);
+    const selectedPort=target.model==='virtual'&&location.search?new URLSearchParams(location.search).get('port'):null;
+    const found=await discoverMidiDevices(access,1500,selectedPort);
     const same=found.find(d=>d.device.uid===target.uid);
     if(same){
       // A stale response from the old app can arrive before USB disconnects.
@@ -239,11 +248,21 @@ async function connect(){if(device){if(dirty()){modal('Discard unsaved changes?'
   busy=true;sync();const token=++generation;
   try{access=await navigator.requestMIDIAccess({sysex:true});if(token!==generation)return;
     watchMidiState();
-    const discovered=await discoverMidiDevices(access);if(token!==generation)return;if(!discovered.length)throw Error('Your module didn’t answer Field Guide. Follow the MIDI connection help and try again.');
+    const query=new URLSearchParams(location.search);
+    const selectedPort=query.get('model')==='virtual'&&query.get('uid')?query.get('port'):null;
+    const discovered=await discoverMidiDevices(access,8000,selectedPort);
+    if(token!==generation)return;
+    if(!discovered.length){
+      if(!selectedPort&&[...access.outputs.values()].some(port=>!midiCandidate(port))){
+        modal('Choose a MIDI port','<p>For Bearamin Virtual, select its USB MIDI port on the <a href="install.html?connect=1">install page</a>.</p>');
+        return;
+      }
+      throw Error('Your module didn’t answer. Return to the install page to choose a MIDI port or retry.');
+    }
     // Honor the exact discovery selection handed off from the installer.
     // Multiple matching physical devices still require explicit selection.
-    const devices=matchingDevices(discovered,new URLSearchParams(location.search));
-    if(devices.length>1){modal('Choose your module',devices.map((d,i)=>`<p>${action('choose-'+i,html(names[d.device.model])+' · '+html(d.device.uid))}</p>`));devices.forEach((d,i)=>actions['choose-'+i]=async()=>{$('modal').close();await attach(d);});}
+    const devices=matchingDevices(discovered,query);
+    if(devices.length>1){modal('Choose your module',devices.map((d,i)=>`<p>${action('choose-'+i,html(names[d.device.model])+' · '+html(d.output.name||'MIDI')+' · '+html(d.device.uid))}</p>`));devices.forEach((d,i)=>actions['choose-'+i]=async()=>{$('modal').close();await attach(d);});}
     else await attach(devices[0]);
   }catch(e){toast(e.name==='SecurityError'||e.name==='NotAllowedError'?'Allow MIDI access to connect your module.':e.message);}finally{busy=false;render();}
 }
@@ -252,7 +271,18 @@ async function attach(found,{afterUpdate=false}={}){paused=false;device=found.de
   if(['verified','restarted'].includes(updateOutcome?.phase)&&device.uid!==updateOutcome.target.uid)updateOutcome=null;
 render();if(device.model==='bridge'){try{bridgePeerThru=await bridgeRequestPeerThru(0x20);}catch(e){toast(e.message);}render();return;}if(!device.capabilities.settings){render();if(!afterUpdate&&new URLSearchParams(location.search).get('update')==='1'){await loadCatalog();if(new URLSearchParams(location.search).get('reinstall')==='1'||release()?.version!==device.version)await update();}return;}try{const response=await request('settings.read');validate(response.settings);saved=clone(response.settings);draft=clone(saved);device.settingsRevision=response.revision;if(device.capabilities.diagnostics)device.diagnostics=await request('diagnostics.read');if(device.capabilities.field)await subscribePreview();}catch(e){toast(e.message);}render();if(!afterUpdate&&new URLSearchParams(location.search).get('update')==='1'){await loadCatalog();if(new URLSearchParams(location.search).get('reinstall')==='1'||release()?.version!==device.version)await update();}}
 function validate(settings){if(!settings||typeof settings!=='object'||Array.isArray(settings))throw Error('Settings could not be read.');for(const [key,[lo,hi]]of Object.entries(keys)){if(key==='brightness'&&!device?.capabilities?.display)continue;if(key==='smoothing'&&device?.model!=='virtual')continue;if(!Number.isInteger(settings[key])||settings[key]<lo||settings[key]>hi)throw Error('Check '+key+'.');}for(const key of toggles){if(key==='midiFollowsRange'&&!(device?.model==='lite'&&device?.capabilities?.midiFollowsRange))continue;if(key==='displayEnabled'&&!device?.capabilities?.display)continue;if(typeof settings[key]!=='boolean')throw Error('Check '+key+'.');}for(const a of ['X','Y','Z'])if(!['linear','gentle','steep'].includes(settings['curve'+a]))throw Error('Choose a response curve.');if(!['0','90','180','270'].includes(String(settings.rotation)))throw Error('Choose an orientation.');if(settings.near>=settings.far)throw Error('Near distance must be less than far distance.');const ccs=[settings.ccX,settings.ccY,settings.ccZ,...(settings.presenceEnabled?[settings.ccPresence]:[])];if(new Set(ccs).size!==ccs.length)throw Error('Use a different CC for each signal.');if(![15,30].includes(settings.rate)||(device?.model==='virtual'&&settings.rate!==15))throw Error('Choose a supported response rate.');}
-async function save(){if(missingNumber())return;try{validate(draft);busy=true;sync();await request('settings.write',{revision:device.settingsRevision,settings:draft});const response=await request('settings.read');validate(response.settings);if(JSON.stringify(Object.entries(response.settings).sort())!==JSON.stringify(Object.entries(draft).sort()))throw Error('Settings readback did not match. Reconnect before saving again.');saved=clone(response.settings);draft=clone(saved);device.settingsRevision=response.revision;toast('Settings saved.');}catch(e){toast(e.message);}finally{busy=false;render();}}
+async function verifyVirtualBeforeWrite(target){
+  if(target.model!=='virtual')return;
+  const selectedInput=input,selectedOutput=output;
+  const reply=await probePort(selectedOutput,3000,selectedInput);
+  if(!reply||input!==selectedInput||output!==selectedOutput||
+     selectedInput.state==='disconnected'||selectedOutput.state==='disconnected'||
+     reply.device.uid!==target.uid||reply.device.model!==target.model||reply.device.hardware!==target.hardware){
+    throw Error('Could not confirm your Bearamin Virtual. Reconnect before trying again.');
+  }
+  updateBound(target);
+}
+async function save(){if(missingNumber())return;try{validate(draft);busy=true;sync();await verifyVirtualBeforeWrite(device);await request('settings.write',{revision:device.settingsRevision,settings:draft});const response=await request('settings.read');validate(response.settings);if(JSON.stringify(Object.entries(response.settings).sort())!==JSON.stringify(Object.entries(draft).sort()))throw Error('Settings readback did not match. Reconnect before saving again.');saved=clone(response.settings);draft=clone(saved);device.settingsRevision=response.revision;toast('Settings saved.');}catch(e){toast(e.message);}finally{busy=false;render();}}
 async function loadCatalog(){try{const response=await fetch('installer/family.json',{cache:'no-store'});if(!response.ok)throw Error();const v=await response.json();if(v.schema!==1||!v.products)throw Error();for(const [model,release]of Object.entries(v.products))BearaminInstall.validateFamily(release,model);familyCatalog=v;}catch{familyCatalog={products:{}};}try{const response=await fetch('installer/release.json',{cache:'no-store'});installerRelease=response.ok?BearaminInstall.validate(await response.json()):null;}catch{installerRelease=null;}try{const response=await fetch('firmware/latest.json',{cache:'no-store'});if(!response.ok)throw Error();const data=await response.json();if(data.schema!==1||!data.products||typeof data.products!=='object'||Array.isArray(data.products))throw Error();for(const r of Object.values(data.products)){if(!Number.isSafeInteger(r.build)||r.build<0||!Number.isSafeInteger(r.size)||r.size<=0||r.size>4*1024*1024||!Array.isArray(r.hardware)||!r.hardware.every(v=>typeof v==='string')||typeof r.version!=='string'||typeof r.url!=='string'||!/^([a-f0-9]{64})$/.test(r.sha256)||!/^([a-f0-9]{64})$/.test(r.imageSha256))throw Error();}catalog=data;}catch{catalog={products:{}};toast('Could not check for updates. Try again.');}render();}
 async function update(){const r=release(),state=['virtual','bridge','slofo'].includes(device?.model)&&r?BearaminInstall.versionState(device.version,r.version):P.updateState(device,r);if(!state.enabled||!device.capabilities.update)return;if(dirty())return toast('Save or revert your settings first.');modal(state.label+' firmware?',`<p>A brief paws in the performance. Keep your module connected via USB until the update is finished.</p><p>Installing ${html(r.version)}.</p>`,'update-confirm',state.label);}
 function confirmUpdateMessage(){$('save-state').textContent=updateOutcome.message;const message=$('update-progress-message');if(message)message.textContent=updateOutcome.message;}
@@ -295,13 +325,14 @@ async function liteChunk(target,offset,sequence,bytes){
     }
   }
 }
-async function install(){const target=clone(device),r=release();let committed=false,liteBeginSent=false,liteFinishSent=false,finishSent=false;$('modal').close();busy=true;
+async function install(){const target=clone(device),r=release();let committed=false,liteBeginSent=false,liteFinishSent=false,finishSent=false,virtualBeginSent=false;$('modal').close();busy=true;
   if(target.capabilities.update==='sysex')updateOutcome={phase:'transferring',target,expected:r,originalInput:input,originalOutput:output,disconnected:false,committed:false,bytesAcked:0,message:'Sending firmware. Keep your module connected via USB.'};
   watchMidiState();
   render();try{
     const url=new URL(r.url,location.href);if(url.origin!==location.origin||!(url.pathname.startsWith(new URL('firmware/',location.href).pathname)||BearaminInstall.midiReady(target,r)&&url.pathname===new URL(BearaminInstall.midiModels[target.model].url,location.href).pathname))throw Error('The firmware release address is invalid.');
     const response=await fetch(url,{cache:'no-store'});if(!response.ok)throw Error('Could not download firmware. Try again.');const bytes=new Uint8Array(await response.arrayBuffer());if(bytes.length!==r.size||bytes.length>4*1024*1024)throw Error('Firmware download is incomplete.');const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');if(hash!==r.sha256)throw Error('Firmware download could not be verified.');
     updateBound(target);
+    await verifyVirtualBeforeWrite(target);
     if(target.capabilities.update==='uf2'){
       await request('update.bootsel',{build:r.build,sha256:r.sha256});const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));const link=document.createElement('a');link.href=url;link.download='Bearamin-Virtual.uf2';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
       await disconnect();modal('Finish your update','<ol class="steps"><li>Open the RPI-RP2 drive that appears on your computer.</li><li>Copy Bearamin-Virtual.uf2 from your downloads onto that drive.</li><li>Wait for your Bearamin to restart, then choose Connect.</li></ol>');
@@ -309,6 +340,7 @@ async function install(){const target=clone(device),r=release();let committed=fa
       if(!BearaminInstall.midiReady(target,r))throw Error('We couldn’t start the MIDI update. Follow the MIDI connection help and try again.');
       const lite=target.model==='lite';
       if(lite){liteUpdateConnection(target);updateOutcome.bytesAcked=0;await liteDacPreflight(target);liteUpdateConnection(target);liteStage('begin','Preparing the inactive firmware slot. Keep your module connected via USB.');liteBeginSent=true;}
+      if(target.model==='virtual')virtualBeginSent=true;
       const begin=await request('update.begin',{release:r},15000),chunkSize=256;
       if(begin?.chunkSize!==256||begin.offset!==0)throw Error('The update size or initial offset was not confirmed.');
       for(let offset=0,sequence=0;offset<bytes.length;offset+=chunkSize,sequence++){
@@ -361,7 +393,7 @@ async function install(){const target=clone(device),r=release();let committed=fa
           message+=' Transfer cancelled safely.';
         }catch{message+=' Transfer cancellation was not confirmed; reconnect to check the module.';}
       }
-    }else if(!committed&&!finishSent&&device?.uid===target.uid)await request('update.abort',{},3000).catch(()=>{});
+    }else if(!committed&&!finishSent&&device?.uid===target.uid&&(target.model!=='virtual'||virtualBeginSent))await request('update.abort',{},3000).catch(()=>{});
     if(updateOutcome){updateOutcome.phase='failed';updateOutcome.message=message;}toast(message);
   }finally{busy=false;render();}}
 const actions={connect,reconnect:async()=>{await disconnect();await connect();},check:loadCatalog,update,'update-confirm':install,'disconnect-confirm':()=>{$('modal').close();return disconnectToHome();},

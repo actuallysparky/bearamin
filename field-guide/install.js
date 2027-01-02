@@ -10,7 +10,8 @@ const descriptions={
 function clean(){if(firmwareBlobUrl)URL.revokeObjectURL(firmwareBlobUrl);if(manifestBlobUrl)URL.revokeObjectURL(manifestBlobUrl);firmwareBlobUrl=manifestBlobUrl=null;installElement('usb-install').hidden=true;installElement('firmware-download').hidden=true;installElement('firmware-download').textContent='Download firmware ↓';installElement('install-confirm').checked=false;installElement('install-confirm').disabled=true;installElement('install-button').disabled=true;}
 function guideLink(model,device,extra=''){
  const uid=device?.uid;
- return 'guide.html?connect=1&model='+encodeURIComponent(model)+(uid?'&uid='+encodeURIComponent(uid):'')+extra;
+ const port=device?.selectedPort?'&port='+encodeURIComponent(device.selectedPort):'';
+ return 'guide.html?connect=1&model='+encodeURIComponent(model)+(uid?'&uid='+encodeURIComponent(uid):'')+port+extra;
 }
 async function prepareInstall(model,device,reinstall=false){
  pendingGuideUpdate=null;currentSelection={model,device};installElement('play-guide').textContent='Let’s play ↗';installElement("ready").hidden=true;
@@ -49,22 +50,105 @@ async function prepareInstall(model,device,reinstall=false){
   if(!window.isSecureContext||!('serial' in navigator))installElement('install-status').textContent='Use desktop Chrome or Edge on HTTPS to install by USB.';
  }catch(e){if(token===selection){installElement('install-status').textContent=e.message;installElement('install-version').textContent='Installation unavailable';}}
 }
-async function identify(){
- if(identifying)return;identifying=true;pendingGuideUpdate=null;
- const status=installElement('discovery-status');installElement('identify').disabled=true;status.textContent='Following the MIDI tracks…';installElement('device-choices').replaceChildren();
+// A standard inquiry identifies the product, but only the JSON reply carries its UID.
+let identityRequest=Math.floor(Math.random()*1000000);
+function probeInstaller(inputs,output,selected){
+ const named=/bearamin lite|bearamin virtual|bearamin midi|ESP32S3_DEV|slofo/i.test(output.name||'');
+ const virtualPort=/bearamin virtual|bearamin midi/i.test(output.name||'');
+ return new Promise((resolve,reject)=>{
+  let timer,request,standard,finished=false;
+  function finish(result,error){
+   if(finished)return;
+   finished=true;
+   clearTimeout(timer);
+   for(const input of inputs)input.onmidimessage=null;
+   if(error)reject(error);else resolve(result);
+  }
+  function inquire(retry=false){
+   request=++identityRequest;
+   timer=setTimeout(()=>{
+    if(!retry&&(standard?.model==='virtual'||virtualPort||selected))inquire(true);
+    else finish(standard||null);
+   },retry?3000:virtualPort||selected?1500:named?8000:1300);
+   try{output.send(P.encode({op:'identity',request,data:{protocol:1}}));}
+   catch(error){finish(null,error);}
+  }
+  for(const input of inputs)input.onmidimessage=e=>{
+   const reply=I.familyIdentity(e.data);
+   if(reply?.model==='bridge'&&!selected)return finish({...reply,uid:'port:'+output.id});
+   if(reply?.model==='virtual'&&!/t-dongle/i.test(output.name||''))standard=reply;
+   const message=P.decode(e.data);
+   if(!request||message?.request!==request||message.op!=='identity'||!P.validIdentity(message.data))return;
+   const device=message.data;
+   if(I.virtualIdentity(device))finish({...device,portName:output.name,selectedPort:selected?output.id:undefined});
+   else if(!selected&&((device.model==='lite'&&device.hardware==='bearcv-dual-mcp4728-v1')||
+                       (device.model==='slofo'&&device.hardware==='waveshare-rp2350-matrix')))finish(device);
+  };
+  try{
+   if(!selected)output.send(new Uint8Array([0xf0,0x7e,0x7f,6,1,0xf7]));
+   if(finished)return;
+   if(named||selected)inquire();
+   else timer=setTimeout(()=>finish(standard||null),1300);
+  }catch(error){finish(null,error);}
+ });
+}
+function choice(label,select){
+ const button=document.createElement('button');
+ button.className='button subtle';
+ button.textContent=label;
+ button.onclick=select;
+ installElement('device-choices').append(button);
+}
+async function identify(selectedPort){
+ if(identifying)return;
+ identifying=true;pendingGuideUpdate=null;
+ const status=installElement('discovery-status');
+ installElement('identify').disabled=true;
+ installElement('ready').hidden=true;
+ status.textContent='Following the MIDI tracks…';
+ installElement('device-choices').replaceChildren();
  try{
   if(!navigator.requestMIDIAccess||!window.isSecureContext)throw Error('Use desktop Chrome or Edge on HTTPS to connect.');
-  midiAccess=await navigator.requestMIDIAccess({sysex:true});const inputs=[...midiAccess.inputs.values()],outputs=[...midiAccess.outputs.values()];const found=[];
+  midiAccess=await navigator.requestMIDIAccess({sysex:true});
+  const inputs=[...midiAccess.inputs.values()],outputs=[...midiAccess.outputs.values()];
+  const found=[],generic=[];
+  let virtualOnly=false;
   for(const input of inputs)await input.open();
-  for(const output of outputs){await output.open();const request=Math.floor(Math.random()*1000000);const device=await new Promise(resolve=>{
-   let timer,standardCandidate;const finish=v=>{clearTimeout(timer);for(const input of inputs)input.onmidimessage=null;resolve(v);};
-   for(const input of inputs)input.onmidimessage=e=>{const standard=I.familyIdentity(e.data),message=P.decode(e.data);if(standard&&(!/t-dongle/i.test(output.name||'')||standard.model==='bridge')){standardCandidate={...standard,uid:'port:'+output.id};if(standard.model==='bridge')finish(standardCandidate);}else if(message?.request===request&&message.op==='identity'&&P.validIdentity(message.data)&&((message.data.model==='lite'&&message.data.hardware==='bearcv-dual-mcp4728-v1')||(message.data.model==='virtual'&&message.data.hardware==='waveshare-rp2040-zero')||(message.data.model==='slofo'&&message.data.hardware==='waveshare-rp2350-matrix')))finish(message.data);};
-   timer=setTimeout(()=>finish(standardCandidate||null),/bearamin virtual|bearamin midi|slofo/i.test(output.name||'')?8000:1300);output.send(new Uint8Array([0xf0,0x7e,0x7f,6,1,0xf7]));if(/bearamin lite|bearamin virtual|bearamin midi|ESP32S3_DEV|slofo/i.test(output.name||''))output.send(P.encode({op:'identity',request,data:{protocol:1}}));
-  });if(device)found.push(device);}
-  const unique=new Map();for(const d of found){const prior=unique.get(d.uid);if(!prior||/usb/i.test(d.transport||''))unique.set(d.uid,d);}const devices=[...unique.values()];
-  if(!devices.length)throw Error('No bear answered yet. Check your USB data cable or Bluetooth MIDI connection. The MIDI connection help has the next steps.');
-  status.textContent=devices.length===1?'Found '+descriptions[devices[0].model].name+'.':'Choose the device you want to install.';
-  if(devices.length===1)await prepareInstall(devices[0].model,devices[0]);else for(const d of devices){const b=document.createElement('button');b.className='button subtle';b.textContent=descriptions[d.model].name+' · '+d.version;b.onclick=()=>{status.textContent='Selected '+descriptions[d.model].name+'.';prepareInstall(d.model,d);};installElement('device-choices').append(b);}
+  for(const output of outputs){
+   if(selectedPort&&output.id!==selectedPort)continue;
+   await output.open();
+   const device=await probeInstaller(inputs,output,!!selectedPort);
+   if(device?.model==='virtual'&&!device.uid)virtualOnly=true;
+   else if(device)found.push(device);
+   if(!selectedPort&&!/bearamin|slofo|ESP32S3_DEV|t-dongle/i.test(output.name||''))generic.push(output);
+  }
+  const unique=new Map();
+  for(const d of found){const prior=unique.get(d.uid);if(!prior||/usb/i.test(d.transport||''))unique.set(d.uid,d);}
+  const devices=[...unique.values()];
+  if(!devices.length&&selectedPort){
+   status.textContent='This port did not confirm a Bearamin Virtual. Connect again and choose its USB MIDI port.';
+   choice('Virtual USB recovery',()=>prepareInstall('virtual'));
+   return;
+  }
+  if(virtualOnly||(!devices.length&&generic.length)){
+   status.textContent=virtualOnly?'Bearamin Virtual found. Retry the connection to open settings, or choose USB recovery.':'Choose a MIDI port for Bearamin Virtual.';
+   for(const port of generic)choice('Check '+(port.name||'MIDI port')+' · '+port.id,()=>identify(port.id));
+   if(virtualOnly)choice('Virtual USB recovery',()=>prepareInstall('virtual'));
+  }
+  if(!devices.length){
+   if(!virtualOnly&&!generic.length)throw Error('No bear answered yet. Check your USB data cable or Bluetooth MIDI connection. The MIDI connection help has the next steps.');
+   return;
+  }
+  if(devices.length===1&&!virtualOnly){
+   status.textContent='Found '+descriptions[devices[0].model].name+'.';
+   await prepareInstall(devices[0].model,devices[0]);
+  }else{
+   if(!virtualOnly)status.textContent='Choose the device you want to install.';
+   for(const d of devices){
+    const label=descriptions[d.model].name+' · '+d.version+(d.model==='virtual'?' · '+(d.portName||'USB MIDI')+' · '+d.uid.slice(-6):'');
+    choice(label,()=>{status.textContent='Selected '+label+'.';return prepareInstall(d.model,d);});
+   }
+  }
  }catch(e){status.textContent=e.name==='NotAllowedError'?'Allow MIDI access to find your Bearamin.':e.message;}finally{
   try{if(midiAccess){for(const p of midiAccess.inputs.values()){p.onmidimessage=null;await p.close();}for(const p of midiAccess.outputs.values())await p.close();}}
   catch(e){pendingGuideUpdate=null;status.textContent='Could not release the MIDI connection. Try connecting again.';}
@@ -72,7 +156,7 @@ async function identify(){
   const next=pendingGuideUpdate;pendingGuideUpdate=null;if(next)location.href=next;
  }
 }
-installElement('identify').addEventListener('click',identify);
+installElement('identify').addEventListener('click',()=>identify());
 installElement('choose-lite').addEventListener('click',()=>prepareInstall('lite'));
 installElement('choose-virtual').addEventListener('click',()=>prepareInstall('virtual'));
 installElement('choose-slofo').addEventListener('click',()=>prepareInstall('slofo'));
